@@ -165,6 +165,44 @@ public sealed class PrivateStateTests(PostgresFixture postgres)
     }
 
     [Fact]
+    public async Task A_private_registration_limits_writes_includes_the_author_and_is_silent_even_at_expiry()
+    {
+        await using var world = await EchoWorld.StartAsync(postgres, register: p =>
+        {
+            p.State<Presence>("private", "topic", new StateOptions
+            {
+                RequireAudience = true, AllowRoleAudience = false, IncludeAuthor = true, AnnounceChanges = false,
+                MaxValueBytes = 64, ExpiresAfter = TimeSpan.FromMinutes(1), Durable = false,
+            });
+            p.ServerState<Presence>("buffer", new StateOptions { MaxKept = 2 });
+        });
+        var (ada, ben) = (Guid.NewGuid(), Guid.NewGuid());
+        var state = world.Call(ada).State;
+        var note = new Presence("here");
+        var toBen = new LiveAudience(contacts: [ben]);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => state.SetAsync("private", "a", "one", note, Token));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => state.TrySetAsync("private", "a", "one", note, Token));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => state.AppendAsync("private", "a", note, 1, Token));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => state.UpdateAsync<Presence>("private", "a", "one", _ => note, Token));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => state.SetAsync("private", "a", "one", note, new LiveAudience(["A"]), Token));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => state.SetAsync("private", "a", "one", new Presence(new string('a', 65)), toBen, Token));
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => state.AppendAsync("buffer", "a", note, 3, Token));
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => state.SetAsync("private", "a", "one", note, new StateWriteOptions(TimeSpan.FromMinutes(2), toBen), Token));
+        await state.SetAsync("private", "a", "one", note, new StateWriteOptions(TimeSpan.FromSeconds(7), toBen), Token);
+        Assert.Equal(true, await world.ScalarAsync("SELECT expires_at <= now() + interval '7 seconds' FROM portaqor.ephemeral_state WHERE name = 'private'"));
+        Assert.Single(await state.GetAsync<Presence>("private", "a", Token));
+        Assert.Single(await world.Call(ben).State.GetAsync<Presence>("private", "a", Token));
+        Assert.Empty(await world.Call(Guid.NewGuid()).State.GetAsync<Presence>("private", "a", Token));
+        await state.UpdateAsync<Presence>("private", "a", "one", _ => new Presence("changed"), Token);
+        await state.ClearAsync("private", "a", Token);
+        await state.SetAsync("private", "a", "one", note, toBen, Token);
+        await world.ExecuteAsync("UPDATE portaqor.ephemeral_state SET expires_at = now()");
+        await world.SweepAsync();
+        Assert.Equal(0L, await world.ScalarAsync("SELECT count(*) FROM portaqor.ephemeral_state WHERE name = 'private'"));
+        Assert.Equal(0L, await world.ScalarAsync("SELECT count(*) FROM portaqor.event WHERE subject = 'private'"));
+    }
+
+    [Fact]
     public async Task Server_only_state_has_no_page_topic_or_events_and_expires_silently()
     {
         await using var world = await EchoWorld.StartAsync(postgres, register: Register);

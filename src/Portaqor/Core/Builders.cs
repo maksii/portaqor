@@ -899,9 +899,25 @@ public sealed class ScopeBuilder
     /// <typeparam name="TDetails">
     /// Checked like the input of an operation: unknown, missing and repeated fields and values that break a validation attribute are refused. At most 1 KB.
     /// </typeparam>
-    public ScopeBuilder Details<TDetails>() where TDetails : class
+    public ScopeBuilder Details<TDetails>() where TDetails : class => Details<TDetails>(announceChanges: true);
+
+    /// <summary>Choose whether to announce changes to details and limit their encoded size to 1–1,024 bytes.
+    /// Announcing details also announces joins and leaves. With silent details, TrackPresence still controls joins and leaves.</summary>
+    public ScopeBuilder Details<TDetails>(bool announceChanges, int maxBytes = 1024) where TDetails : class
     {
         _draft.Once(nameof(Details)).Details = typeof(TDetails);
+        _draft.AnnouncesDetails = announceChanges;
+        _draft.MaxDetailBytes = maxBytes;
+        return this;
+    }
+
+    /// <summary>
+    /// Limit how long a poll counts towards presence on this scope. Zero stops renewals by these polls.
+    /// Use 1 to 15 seconds for a visible page and 1 to 90 seconds when hidden. Other lease and permission limits still apply.
+    /// </summary>
+    public ScopeBuilder PollPresenceFor(TimeSpan foreground, TimeSpan hidden)
+    {
+        _draft.Once(nameof(PollPresenceFor)).PollPresence = (foreground, hidden);
         return this;
     }
 
@@ -909,7 +925,7 @@ public sealed class ScopeBuilder
     /// How long a contact still counts after the last page was closed, so that a change of page is no leave and join.
     /// The default is 1.2 seconds for scopes announcing changes and 5 seconds with details or conversations.
     /// </summary>
-    /// <param name="time">1 to 30 seconds. Pages hear of a leave up to a second later.</param>
+    /// <param name="time">Zero for no reload grace or 1 to 30 seconds. Pages hear of a leave up to a second later.</param>
     public ScopeBuilder LeaveAfter(TimeSpan time)
     {
         _draft.Once(nameof(LeaveAfter)).LeaveAfter = time;

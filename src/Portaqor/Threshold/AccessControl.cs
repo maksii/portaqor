@@ -259,7 +259,10 @@ internal sealed class AccessCacheFactory(AccessFacts facts, ContactCards cards) 
 
     private sealed class Contacts(ContactCards cards, CallState call) : IContacts
     {
-        public Task<IReadOnlyDictionary<Guid, Row>> DescribeAsync(IEnumerable<Guid> ids, CancellationToken cancellationToken) => cards.DescribeAsync(call, ids, cancellationToken);
+        public Task<IReadOnlyDictionary<Guid, Row>> DescribeAsync(IEnumerable<Guid> ids, CancellationToken cancellationToken) => cards.DescribeAsync(call, ids, null, cancellationToken);
+
+        public Task<IReadOnlyDictionary<Guid, Row>> DescribeAsync(IEnumerable<Guid> ids, TimeSpan maxAge, CancellationToken cancellationToken) =>
+            cards.DescribeAsync(call, ids, maxAge, cancellationToken);
     }
 
     private sealed class AccessCache(AccessFacts facts, ContactCards cards, EnvironmentRuntime environment) : IAccessCache

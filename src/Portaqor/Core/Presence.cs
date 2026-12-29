@@ -38,7 +38,7 @@ public interface ILivePresence
     Task<Page<Guid>> ViewersAsync(string scope, ScopeKey key, PageRequest page, CancellationToken cancellationToken);
 
     /// <summary>
-    /// The same with the time since when each contact is there and what its page has set, for a scope with <see cref="ScopeBuilder.Details{TDetails}"/>.
+    /// The same with the time since when each contact is there and what its page has set, for a scope with <see cref="ScopeBuilder.Details{TDetails}()"/>.
     /// The type is the one of the registration.
     /// </summary>
     Task<Page<PresentContact<TDetails>>> ViewersAsync<TDetails>(string scope, ScopeKey key, PageRequest page, CancellationToken cancellationToken) where TDetails : class =>

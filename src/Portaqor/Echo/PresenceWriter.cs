@@ -115,12 +115,14 @@ internal sealed partial class LiveStreams
                 if (question.Scope is not { Presence: not PresenceMode.Off } scope) continue;
                 polls.LastExpiry = Math.Max(polls.LastExpiry, expiry);
                 if (!active) continue;
-                var leaseUntil = scope.Details is not null || scope.NeedsContinuity ? Math.Min(until, askedAt + Ticks(MostAge)) : until;
+                var lifetime = isHidden ? scope.HiddenPollLifetime : scope.PollLifetime;
+                var leaseUntil = Math.Min(until, askedAt + Ticks(lifetime));
+                if (scope.Details is not null || scope.NeedsContinuity) leaseUntil = Math.Min(leaseUntil, askedAt + Ticks(MostAge));
                 var viewer = new Viewer(site.Environment.Name, site.Name, scope.Name, question.Key.Value, contact);
                 if (polls.Grants.TryGetValue(viewer, out var previous) && previous.CheckedAt > askedAt) continue;
                 if (answer.Answer == ScopeAnswer.Allowed)
                 {
-                    if (stale || (polls.Grants.Count >= Limits.TopicsPerContact && !polls.Grants.ContainsKey(viewer))) continue;
+                    if (leaseUntil <= now || stale || (polls.Grants.Count >= Limits.TopicsPerContact && !polls.Grants.ContainsKey(viewer))) continue;
                     polls.Grants[viewer] = (askedAt, Math.Max(previous.Until, leaseUntil));
                 }
                 else

@@ -308,20 +308,24 @@ internal sealed class MemoryState(EngineDouble engine, CallState call) : IShared
         return engine.State<TValue>(name, key, call);
     }
 
-    public async Task SetAsync<TValue>(string name, ScopeKey key, string entry, TValue value, CancellationToken cancellationToken) where TValue : class
-    {
-        await OpenAsync(name, key, cancellationToken, isChange: true);
-        var json = engine.ContentOf(name, entry, value);
-        engine.StageStore(name, key, entry, json, OriginatorText.Of(call));
-    }
+    public Task SetAsync<TValue>(string name, ScopeKey key, string entry, TValue value, CancellationToken cancellationToken) where TValue : class =>
+        StoreAsync(name, key, entry, value, null, null, cancellationToken);
 
-    public async Task SetAsync<TValue>(string name, ScopeKey key, string entry, TValue value, LiveAudience audience, CancellationToken cancellationToken) where TValue : class
+    public Task SetAsync<TValue>(string name, ScopeKey key, string entry, TValue value, LiveAudience audience, CancellationToken cancellationToken) where TValue : class =>
+        StoreAsync(name, key, entry, value, audience ?? throw new ArgumentNullException(nameof(audience)), null, cancellationToken);
+
+    public Task SetAsync<TValue>(string name, ScopeKey key, string entry, TValue value, StateWriteOptions options, CancellationToken cancellationToken) where TValue : class =>
+        StoreAsync(name, key, entry, value, options.Audience, options.ExpiresAfter, cancellationToken);
+
+    private async Task StoreAsync<TValue>(string name, ScopeKey key, string entry, TValue value, LiveAudience? audience, TimeSpan? lifetime, CancellationToken cancellationToken)
+        where TValue : class
     {
-        ArgumentNullException.ThrowIfNull(audience);
         await OpenAsync(name, key, cancellationToken, isChange: true);
-        SharedState.Recipients(call, engine.StateOf(name), audience);
+        var definition = engine.StateOf(name);
+        if (lifetime is { } limit) SharedState.WithLifetime(definition, limit);
+        var (to, _) = SharedState.Recipients(call, definition, audience);
         var json = engine.ContentOf(name, entry, value);
-        engine.StageStore(name, key, entry, json, OriginatorText.Of(call), audience);
+        engine.StageStore(name, key, entry, json, OriginatorText.Of(call), to, lifetime: lifetime);
     }
 
     public async Task<bool> TrySetAsync<TValue>(string name, ScopeKey key, string entry, TValue value, CancellationToken cancellationToken) where TValue : class
@@ -346,8 +350,8 @@ internal sealed class MemoryState(EngineDouble engine, CallState call) : IShared
 
     public async Task AppendAsync<TValue>(string name, ScopeKey key, TValue value, int keep, CancellationToken cancellationToken) where TValue : class
     {
-        SharedState.CheckKept(keep);
         await OpenAsync(name, key, cancellationToken, isChange: true);
+        SharedState.CheckKept(engine.StateOf(name), keep);
         var json = engine.ContentOf(name, "new", value);
         engine.StageStore(name, key, "new", json, OriginatorText.Of(call), keep: keep);
     }
@@ -397,9 +401,13 @@ internal sealed class MemoryWebhooks(EngineDouble engine, CallState call) : IWeb
 
 internal sealed class MemoryContacts(EngineDouble engine, CallState call) : IContacts
 {
-    public async Task<IReadOnlyDictionary<Guid, Row>> DescribeAsync(IEnumerable<Guid> ids, CancellationToken cancellationToken)
+    public Task<IReadOnlyDictionary<Guid, Row>> DescribeAsync(IEnumerable<Guid> ids, CancellationToken cancellationToken) =>
+        DescribeAsync(ids, TimeSpan.MaxValue, cancellationToken);
+
+    public async Task<IReadOnlyDictionary<Guid, Row>> DescribeAsync(IEnumerable<Guid> ids, TimeSpan maxAge, CancellationToken cancellationToken)
     {
         var asked = ContactCards.Check(engine.Registrations.ContactCards, ids);
+        ContactCards.Age(engine.Registrations.ContactCards!, maxAge);
         await call.Gate.PassAsync(cancellationToken);
         return engine.ContactsOf(asked);
     }

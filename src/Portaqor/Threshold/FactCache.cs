@@ -72,7 +72,7 @@ internal sealed class FactCache<TKey, T>(
     /// <summary>Several facts, each at most <paramref name="maxAge"/> old. Those that are missing are read together.</summary>
     /// <param name="keys">Each one once.</param>
     /// <param name="most">Keys of one request.</param>
-    /// <param name="maxAge">Zero is not possible here.</param>
+    /// <param name="maxAge">Zero always asks for the whole batch and never joins an earlier request.</param>
     /// <param name="purpose">Whose share of the requests is used.</param>
     /// <param name="cancellationToken">Ends the waiting.</param>
     /// <exception cref="PortaqorException">What a request failed with.</exception>

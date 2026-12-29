@@ -343,6 +343,8 @@ p.ContactCards("fullname");
 - Portaqor reads them as the application user and checks **no permission**. Your handler decides which IDs it asks for and what
   the caller may see. `check` names the columns that every handler can read.
 - One call takes up to 5,000 contacts of the environment. Contacts that are not in memory are read with one request for each 400.
+  Use [ContactCardOptions](guides/presence.md#show-who-is-there) to lower these limits or turn off caching.
+  Passing a maximum age before the cancellation token in `DescribeAsync` requests fresher cards. Zero forces a refresh.
 - A contact that does not exist is missing in the answer. An inactive one is included.
 - Values stay in the memory of each instance, about 10,000 contacts for each environment, and never reach PostgreSQL. They are at most
   5 minutes old. `p.ContactCards(TimeSpan.FromMinutes(1), "fullname")` changes this, from one second to one hour.
@@ -1401,13 +1403,16 @@ public sealed record Editing(Guid? Contact);
 | `RecheckEvery(time)` | How often to run this scope's rule on an open stream, one second to one hour. The default is about 30 seconds. Longer intervals [delay revocation](guides/live-updates.md#choose-how-often-to-check-a-scope) |
 | `TrackPresence(includeContactIds: false, announceChanges: false)` | Opt a scope into distinct contact counts and discovery. Set the first flag only if handlers need to list identities. Set the second to [tell pages](guides/presence.md#keep-the-count-current) when a contact comes or leaves |
 | `Conversations<T>(keep, idle)` | [Temporary conversations](guides/presence.md#talk-on-a-record) among signed-in viewers. Enables presence with a five-second leave delay by default. Keeps 1 to 100 messages of at most 4 KiB each, for one second to 24 hours after the last send |
-| `Details<T>()` | With `TrackPresence(includeContactIds: true)`: pages may [say more about their contact](guides/presence.md#show-who-does-what), at most 1 KB, checked like an input. Always announces changes |
-| `LeaveAfter(time)` | How long a contact still counts after the last page was closed, 1 to 30 seconds, in a scope that announces changes or has conversations. Default 1.2 seconds, or 5 with `Details` or `Conversations` |
+| `Details<T>()` | With `TrackPresence(includeContactIds: true)`: pages may [say more about their contact](guides/presence.md#show-who-does-what), at most 1 KB, checked like an input. Announces changes by default |
+| `Details<T>(announceChanges, maxBytes)` | Silence detail changes or lower their limit to 1–1,024 bytes. Join and leave announcements can stay on independently |
+| `PollPresenceFor(foreground, hidden)` | [Limit poll leases](guides/presence.md#when-counts-change) to 1–15 and 1–90 seconds respectively. Zero disables renewal by that kind of poll |
+| `LeaveAfter(time)` | How long a contact still counts after the last page was closed, zero or 1 to 30 seconds. Default 1.2 seconds when announcing changes, 5 with `Details`, `Conversations` or `EndsWithPresence` |
 | `Broadcast<T>(name)` | A separate public message type for all authorized streams of a site, including visitor job streams |
 | `Broadcast<T>(name, LiveDelivery.OneActiveTab)` | A retained notification available to each signed-in contact on a site |
 | `State<T>(name, scope, expiresAfter, durable)` | Shared values that end after 1 second to 1 day. Omit both options for one day. Defaults to durable [storage](guides/personal-data.md#shared-state-and-backups) |
+| `State<T>(name, scope, options)` | [StateOptions](guides/live-updates.md#choose-state-defaults) selects storage, lifetime, audience rules, hints and limits for one registration |
 | `State<T>(name, scope).EndsWithPresence()` | Also ends when the author or an addressed contact leaves the key. Requires site-local presence |
-| `ServerState<T>(name, expiresAfter, durable)` | Site-local state without a scope or events. Your handler must authorize access |
+| `ServerState<T>(name, expiresAfter, durable)` | Site-local state without a scope or events. Also accepts `StateOptions` without `EndsWithPresence`. Your handler must authorize access |
 
 | In a handler | Effect with the default `LiveDelivery.AllTabs` |
 | --- | --- |
@@ -1426,6 +1431,7 @@ public sealed record Editing(Guid? Contact);
 | `Live.Presence.ViewersAsync(scope, key, page)` | Lists contact IDs for an authorized key when identity tracking is explicitly enabled |
 | `Live.Presence.ViewersAsync<T>(scope, key, page)` | The same as `PresentContact<T>` with `ContactId`, `Since` and the `Details` of its page, in a scope with `Details<T>()` |
 | `Live.Presence.AudienceAsync(scope, key, references)` | Resolves the `Ref` of each current viewer to a `LiveAudience` for use in a handler |
+| `State.SetAsync(name, key, entry, value, options)` | `StateWriteOptions` sets a shorter lifetime and an optional audience for this write |
 | `State.SetAsync(name, key, entry, value, audience)` | Limits reads and hints to [selected recipients](guides/live-updates.md#share-a-value-with-selected-viewers) |
 | `State.GetAsync`, `SetAsync`, `RemoveAsync` | Reads, sets or removes an entry. Pages get `state` and read it with an operation |
 | `State.ClearAsync` | Removes every entry of a key at once and sends one `state` event per distinct audience. An empty state sends none |

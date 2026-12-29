@@ -64,5 +64,8 @@ internal sealed class Registrations
 
 /// <summary>What <see cref="IContacts"/> tells about a contact.</summary>
 /// <param name="Columns">Columns of the table <c>contact</c>.</param>
-/// <param name="MaxAge">How long an instance keeps them.</param>
-internal sealed record ContactCardDefinition(FrozenSet<string> Columns, TimeSpan MaxAge);
+/// <param name="Options">Cache and request limits.</param>
+internal sealed record ContactCardDefinition(FrozenSet<string> Columns, ContactCardOptions Options)
+{
+    public TimeSpan MaxAge => Options.Cache ? Options.MaxAge : TimeSpan.Zero;
+}

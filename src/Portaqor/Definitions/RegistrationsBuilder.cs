@@ -667,12 +667,22 @@ internal sealed partial class RegistrationsBuilder
 
         if (draft.MaxDecisionAge is { } age && (age < TimeSpan.Zero || age > OneHour)) _problems.Add($"{label}: MaxDecisionAge must be between zero and one hour.");
         if (draft.RecheckEvery is { } every && (every < TimeSpan.FromSeconds(1) || every > OneHour)) _problems.Add($"{label}: RecheckEvery must be between one second and one hour.");
-        var announces = draft.AnnouncesPresence || draft.Details is not null;
-        var continuity = conversation is not null || _registered.States.Any(state => state.Scope == draft.Name && state.EndsWithPresence);
+        if (draft.MaxDetailBytes is < 1 or > Echo.PresenceEndpoint.MostBytes) _problems.Add($"{label}: Details takes 1 to 1024 bytes.");
+        if (draft.PollPresence is { } poll)
+        {
+            if (draft.Presence == PresenceMode.Off && conversation is null) _problems.Add($"{label}: PollPresenceFor needs TrackPresence or Conversations.");
+            if (!ValidPoll(poll.Foreground, 15) || !ValidPoll(poll.Hidden, 90))
+                _problems.Add($"{label}: PollPresenceFor takes zero or 1 to 15 seconds in the foreground and zero or 1 to 90 seconds when hidden.");
+        }
+
+        static bool ValidPoll(TimeSpan time, int max) => time == TimeSpan.Zero || time >= TimeSpan.FromSeconds(1) && time <= TimeSpan.FromSeconds(max);
+
+        var announces = draft.AnnouncesPresence || draft.AnnouncesDetails;
+        var continuity = conversation is not null || draft.Details is not null || _registered.States.Any(state => state.Scope == draft.Name && state.Options.EndsWithPresence);
         if (draft.LeaveAfter is { } leave)
         {
             if (!announces && !continuity) _problems.Add($"{label}: LeaveAfter needs TrackPresence(announceChanges: true), Details, Conversations or state tied to presence. Without them a closed page is gone at once.");
-            if (leave < TimeSpan.FromSeconds(1) || leave > TimeSpan.FromSeconds(30)) _problems.Add($"{label}: LeaveAfter takes 1 to 30 seconds.");
+            if (!ValidPoll(leave, 30)) _problems.Add($"{label}: LeaveAfter takes zero or 1 to 30 seconds.");
         }
 
         if (draft.Rule is null) return null;
@@ -685,6 +695,10 @@ internal sealed partial class RegistrationsBuilder
             MaxDecisionAge = draft.MaxDecisionAge,
             RecheckEvery = draft.RecheckEvery,
             AnnouncesPresence = announces,
+            AnnouncesDetails = draft.AnnouncesDetails,
+            MaxDetailBytes = draft.MaxDetailBytes,
+            PollLifetime = draft.PollPresence?.Foreground ?? TimeSpan.FromSeconds(15),
+            HiddenPollLifetime = draft.PollPresence?.Hidden ?? TimeSpan.FromSeconds(90),
             NeedsContinuity = continuity,
             Details = details,
             LeaveAfter = draft.LeaveAfter ?? (draft.Details is null && !continuity ? ScopeDefinition.DefaultLeave : ScopeDefinition.DefaultLeaveWithDetails),
@@ -706,16 +720,22 @@ internal sealed partial class RegistrationsBuilder
 
     private StateDefinition? State(StateDraft draft, Dictionary<string, ScopeDefinition> known)
     {
-        var (name, type, scope, expiresAfter, durable) = draft;
+        var (name, type, scope) = draft;
+        var options = draft.Options;
+        var expiresAfter = options.ExpiresAfter;
         var label = $"state {name}";
         if (expiresAfter < TimeSpan.FromSeconds(1) || expiresAfter > TimeSpan.FromDays(1)) _problems.Add($"{label}: it must expire after one second to one day.");
         var content = Output(label, type);
         ScopeDefinition? definition = null;
         if (scope is not null && !known.TryGetValue(scope, out definition))
             _problems.Add($"{label}: the scope '{scope}' is not registered, or has a problem of its own.");
-        else if (draft.EndsWithPresence && definition is not { Presence: not PresenceMode.Off, SharedWith.Count: 0 })
+        else if (options.EndsWithPresence && definition is not { Presence: not PresenceMode.Off, SharedWith.Count: 0 })
             _problems.Add($"{label}: EndsWithPresence needs TrackPresence on a scope without SharedWith.");
-        return content is null ? null : new StateDefinition(name, content, definition, expiresAfter, durable, draft.EndsWithPresence);
+        if (options.MaxKept is < 1 or > 100) _problems.Add($"{label}: MaxKept must be from 1 to 100.");
+        if (options.MaxValueBytes is < 1 or > Echo.EventPublisher.MostBytes) _problems.Add($"{label}: MaxValueBytes must be from 1 to 65536.");
+        if ((options.RequireAudience || options.IncludeAuthor) && definition is { SharedWith.Count: > 0 })
+            _problems.Add($"{label}: a state audience needs a site-local scope.");
+        return content is null ? null : new StateDefinition(name, content, definition, options);
     }
 
     private ServiceDefinition? Service(string name, ServiceSignIn signIn, ServiceLimits? limits)
@@ -1068,11 +1088,15 @@ internal sealed partial class RegistrationsBuilder
         const string label = "ContactCards";
         if (_registered.ContactColumns.Count == 0) return null;
         if (_registered.ContactColumns.Count > 1) _problems.Add($"{label} is registered {_registered.ContactColumns.Count} times. Name all columns at once.");
-        var (columns, maxAge) = _registered.ContactColumns[0];
+        var (columns, options) = _registered.ContactColumns[0];
+        var maxAge = options.MaxAge;
         if (columns.Length == 0) _problems.Add($"{label}: name at least one column.");
         foreach (var column in columns) Column(label, "contact", column);
         if (maxAge < TimeSpan.FromSeconds(1) || maxAge > OneHour) _problems.Add($"{label}: the age must be from one second to one hour.");
-        return new ContactCardDefinition(Set(columns), maxAge);
+        if (options.MaxContacts is < 1 or > Threshold.ContactCards.Most) _problems.Add($"{label}: MaxContacts must be from 1 to 5000.");
+        if (options.BatchSize is < 1 or > Threshold.ContactReader.Most) _problems.Add($"{label}: BatchSize must be from 1 to 400.");
+        if (options.Capacity is < 1 or > 10_000) _problems.Add($"{label}: Capacity must be from 1 to 10000.");
+        return new ContactCardDefinition(Set(columns), options);
     }
 
     private void AccessPaths()

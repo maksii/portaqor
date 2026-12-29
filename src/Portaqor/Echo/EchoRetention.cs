@@ -68,7 +68,7 @@ internal sealed class StateSweep(IDatabase database, IChangeSignal signal, Regis
                         WHEN split_part(scope_key, '/', 1) = ANY ($1::text[]) THEN '/*/scope/' ELSE '/' || site || '/scope/' END || scope_key AS topic
               FROM (SELECT environment, site, name, ltrim(scope_key, '!') AS scope_key, audience FROM gone
                     UNION ALL SELECT environment, site, name, ltrim(scope_key, '!'), audience FROM temporary) all_gone
-             WHERE left(scope_key, 1) <> '/'
+             WHERE left(scope_key, 1) <> '/' AND name <> ALL ($2::text[])
         )
         INSERT INTO portaqor.event (environment, site, topic, kind, subject, state_audience)
         SELECT environment, min(site), topic, CASE WHEN audience IS NULL THEN 'state' ELSE 'private-state' END, name, audience
@@ -76,6 +76,8 @@ internal sealed class StateSweep(IDatabase database, IChangeSignal signal, Regis
         """;
 
     private readonly string[] _shared = [.. registrations.Scopes.Values.Where(scope => scope.SharedWith.Count > 0).Select(scope => scope.Name)];
+
+    private readonly string[] _quiet = [.. registrations.States.Values.Where(state => !state.Options.AnnounceChanges).Select(state => state.Name)];
 
     public string Name => "shared state";
 
@@ -86,7 +88,7 @@ internal sealed class StateSweep(IDatabase database, IChangeSignal signal, Regis
     public async Task<bool> RunBatchAsync(CancellationToken cancellationToken)
     {
         await using var connection = await database.OpenAsync(cancellationToken);
-        await using var command = new NpgsqlCommand(Statement, connection) { Parameters = { Parameters.Texts(_shared) } };
+        await using var command = new NpgsqlCommand(Statement, connection) { Parameters = { Parameters.Texts(_shared), Parameters.Texts(_quiet) } };
         if (await command.ExecuteNonQueryAsync(cancellationToken) > 0) signal.Ring(Hints.Event);
         return false;
     }
@@ -118,7 +120,7 @@ internal sealed class PresenceSweep(IDatabase database, IChangeSignal signal, Re
             UNION
             -- The contact is still there and shows something else now. The arrival or departure of a contact says enough by itself.
             SELECT environment, site, scope, scope_key FROM silent s
-             WHERE EXISTS (
+             WHERE scope = ANY ($3::text[]) AND EXISTS (
                 SELECT 1 FROM portaqor.live_presence p
                  WHERE (p.environment, p.site, p.scope, p.scope_key, p.contact_id) = (s.environment, s.site, s.scope, s.scope_key, s.contact_id)
                    AND p.expires_at > now())
@@ -151,6 +153,7 @@ internal sealed class PresenceSweep(IDatabase database, IChangeSignal signal, Re
         """;
 
     private readonly string[] _announcing = Announcing(registrations);
+    private readonly string[] _details = [.. registrations.Scopes.Values.Where(scope => scope.AnnouncesDetails).Select(scope => scope.Name)];
 
     /// <summary>The answer of <see cref="Silent"/> that this instance has seen last.</summary>
     private Dictionary<(string Environment, string Site, string Scope, string Key), string> _silent = [];
@@ -171,7 +174,7 @@ internal sealed class PresenceSweep(IDatabase database, IChangeSignal signal, Re
         await using var connection = await database.OpenAsync(cancellationToken);
         await using var batch = new NpgsqlBatch(connection)
         {
-            BatchCommands = { PresenceWriter.TakeLock(), new NpgsqlBatchCommand(Statement) { Parameters = { Parameters.Texts(_announcing), Parameters.Number(Rows) } } },
+            BatchCommands = { PresenceWriter.TakeLock(), new NpgsqlBatchCommand(Statement) { Parameters = { Parameters.Texts(_announcing), Parameters.Number(Rows), Parameters.Texts(_details) } } },
         };
         await using var reader = await batch.ExecuteReaderAsync(cancellationToken);
         await reader.NextResultAsync(cancellationToken);

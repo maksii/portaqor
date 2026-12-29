@@ -188,6 +188,12 @@ internal sealed class ScopeDraft(string name) : Draft<ScopeDraft>
 
     public Type? Details { get; set; }
 
+    public bool AnnouncesDetails { get; set; }
+
+    public int MaxDetailBytes { get; set; } = 1024;
+
+    public (TimeSpan Foreground, TimeSpan Hidden)? PollPresence { get; set; }
+
     public TimeSpan? LeaveAfter { get; set; }
 
     /// <summary>What <c>RequiresAlso</c> names.</summary>
@@ -294,7 +300,7 @@ internal sealed class CatchUpDraft(PortaqorBuilder owner, string name, string ta
     public CallHandler? Handler { get; set; }
 }
 
-internal sealed record StateDraft(string Name, Type Type, string? Scope, TimeSpan ExpiresAfter, bool Durable)
+internal sealed record StateDraft(string Name, Type Type, string? Scope)
 {
-    public bool EndsWithPresence { get; set; }
+    public required StateOptions Options { get; set; }
 }

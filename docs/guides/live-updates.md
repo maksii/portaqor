@@ -239,6 +239,48 @@ public sealed record ReviewNote(string Text);
 - For handlers that need no subscription, register `p.ServerState<ReviewNote>("draft", TimeSpan.FromMinutes(5), durable: false)`.
   This creates no scope and emits no events. Authorize the key and any use of the value in your handler.
 
+### Choose state defaults
+
+Suppose a reviewer shares a value with one other person, both should see it, and even an activity hint
+could reveal sensitive timing. Give this registration its own policy.
+
+```csharp
+p.Scope("private-review").OnRecord("smp_order").Allow(Rule.Baseline());
+p.State<PrivateNote>("private-note", "private-review", new StateOptions
+{
+    ExpiresAfter = TimeSpan.FromMinutes(10),
+    Durable = false,
+    RequireAudience = true,
+    AllowRoleAudience = false,
+    IncludeAuthor = true,
+    AnnounceChanges = false,
+    MaxValueBytes = 512,
+});
+
+public sealed record PrivateNote(string Text);
+```
+
+In a handler, pass `new StateWriteOptions(TimeSpan.FromMinutes(2), audience)` to `SetAsync` before
+the cancellation token to shorten this write. A subsequent write starts a new lifetime. `UpdateAsync`
+renews with the registered lifetime and keeps the original audience.
+
+| Option | Default and effect |
+| --- | --- |
+| `ExpiresAfter` | One day. Choose one second to one day. A write can request one second up to this limit |
+| `Durable` | True. False uses [unlogged storage](personal-data.md#shared-state-and-backups) |
+| `EndsWithPresence` | False. True adds the visit checks described above |
+| `RequireAudience` | False. True rejects an unaddressed set, claim, list addition or creation by update. A contact cannot read unaddressed entries |
+| `AllowRoleAudience` | True. False permits only individual contacts. Presence-bound entries always require individual recipients when addressed |
+| `IncludeAuthor` | False. True adds the writing contact to an explicit audience, within the same 256-contact limit |
+| `AnnounceChanges` | True. False emits no hints for writes, removals or expiry. Readers must decide when to ask again |
+| `MaxValueBytes` | 65,536. Lower it to bound one JSON value in UTF-8 bytes |
+| `MaxKept` | 100. Lower it to restrict how many additions a handler may ask to keep. Named entries are separate |
+
+Use the same settings on every instance. Changing policy does not retract old hints or move stored entries.
+For a change in confidentiality, start a new registration under a distinct name after upgrading all hosts.
+Clear the old entries under the old registration. `ServerState<T>(name, options)` accepts the same limits,
+always stays silent, and cannot use `EndsWithPresence`.
+
 ## Show the last changes
 
 A form can show who changed something a moment ago. Add each change to a list in shared state. Portaqor keeps the
