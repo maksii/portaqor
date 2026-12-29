@@ -3,7 +3,7 @@ import { now, since, times, type Moment } from './time.ts';
 export interface PageHooks {
   /** Input after a time without any that was long enough to stop renewing. */
   active(): void;
-  /** A long absence, frozen page or navigation has suspended the page. */
+  /** `hidden` has a new value. */
   hidden(): void;
   /** Revalidate the session and refresh subscriptions after an extended absence. */
   returned(stale: boolean): void;
@@ -20,7 +20,8 @@ export class PageWatch {
   #timer: ReturnType<typeof setTimeout> | undefined;
   #cached = false;
   #frozen = false;
-  hidden = false;
+  /** 1 after a long absence. 2 when the browser has suspended the page, so no connection can live on. */
+  hidden = 0;
 
   constructor(hooks: PageHooks) {
     this.#hooks = hooks;
@@ -31,7 +32,7 @@ export class PageWatch {
     addEventListener('online', () => { if (!this.hidden && !this.#background) this.#hooks.returned(false); }, { signal });
     addEventListener('pagehide', () => {
       this.#cached = true;
-      this.#pause();
+      this.#pause(2);
     }, { signal });
     addEventListener('pageshow', event => {
       if (!event.persisted) return;
@@ -40,7 +41,7 @@ export class PageWatch {
     }, { signal });
     document.addEventListener('freeze', () => {
       this.#frozen = true;
-      this.#pause();
+      this.#pause(2);
     }, { signal });
     document.addEventListener('resume', () => {
       // The persisted pageshow may already have restored this same frozen page.
@@ -52,7 +53,7 @@ export class PageWatch {
     // Opened in the background, restored with the window or prerendered: nobody has seen this page yet.
     if (document.visibilityState === 'hidden') {
       this.#background = now();
-      this.hidden = true;
+      this.hidden = 1;
     }
   }
 
@@ -78,10 +79,10 @@ export class PageWatch {
     if (idle) this.#hooks.active();
   }
 
-  #pause(): void {
+  #pause(hidden: number): void {
     clearTimeout(this.#timer);
-    if (this.hidden) return;
-    this.hidden = true;
+    if (this.hidden >= hidden) return;
+    this.hidden = hidden;
     this.#hooks.hidden();
   }
 
@@ -90,15 +91,15 @@ export class PageWatch {
     if (document.visibilityState === 'hidden') {
       if (!this.#background) {
         this.#background = now();
-        if (!this.hidden) this.#timer = setTimeout(() => this.#pause(), times.hidden);
+        if (!this.hidden) this.#timer = setTimeout(() => this.#pause(1), times.hidden);
       }
       return;
     }
     clearTimeout(this.#timer);
     // A throttled or frozen tab can return before its hidden timer runs.
-    const stale = restored || this.hidden || (this.#background !== undefined && since(this.#background) >= times.hidden);
+    const stale = restored || !!this.hidden || (this.#background !== undefined && since(this.#background) >= times.hidden);
     this.#background = undefined;
-    this.hidden = false;
+    this.hidden = 0;
     this.#touch(true, stale);
   }
 }

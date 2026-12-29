@@ -116,6 +116,8 @@ export interface JobState<TResult = unknown, TData = unknown> {
   message?: string;
   /** Input fields that the job refused, each with its messages. Only with the code `invalid`. */
   fields?: Record<string, string[]>;
+  /** The backend has removed the result, progress data and messages of this ended job. Read the record instead. */
+  discarded?: true;
   /** Reference that staff can search for. */
   reference?: string;
 }

@@ -667,6 +667,55 @@ test('a hidden tab closes its stream after a while and continues when it is show
   assert.equal(log.filter(line => line === 'ready').length, 1);
 });
 
+test('a hidden tab that others count on keeps its stream, and one that the browser suspends does not', async () => {
+  times.hidden = 20;
+  fake.onStream = stream => stream.send('ready', { refused: [], present: true }, '1');
+  const { log } = record(connect());
+  await until(() => log.includes('ready'));
+  show('hidden');
+  await wait(60);
+  assert.equal(fake.lastStream.closed, false);
+  assert.equal(log.includes('paused'), false);
+
+  // The server ends every stream after some minutes. The next one opens although nobody looks at the page.
+  fake.lastStream.send('end', { reason: 'time' });
+  fake.lastStream.end();
+  await until(() => fake.streams.length === 2);
+  fake.lastStream.send('changed', { scope: 'request', key: 'r1' }, '2');
+  await wait(30);
+  assert.equal(fake.lastStream.closed, false);
+
+  page.dispatchEvent(new Event('freeze'));
+  await until(() => fake.lastStream.closed);
+  assert.equal(log.at(-1), 'paused');
+  await wait(40);
+  assert.equal(fake.streams.length, 2);
+  page.dispatchEvent(new Event('resume'));
+  show('visible');
+  await until(() => log.at(-1) === 'reset');
+  assert.equal(fake.streams.length, 3);
+});
+
+test('a hidden tab that polls asks less often and says that it is hidden', async () => {
+  Object.assign(times, { ready: 20, poll: 10, hidden: 40 });
+  fake.onStream = () => undefined;
+  fake.onPoll = () => ({ json: { events: [], position: '1', reset: null, refused: [], present: true } });
+  const { log } = record(connect());
+  const marks = () => fake.callsTo('events').map(call => /presence=(\d)/.exec(String(call.headers['accept']))?.[1]).filter(Boolean);
+  await until(() => log.includes('ready'));
+  show('hidden');
+  await until(() => marks().at(-1) === '2');
+  const before = marks().length;
+  await wait(120);
+  const asked = marks().length - before;
+  assert.ok(asked >= 1 && asked <= 4, `${asked} questions in the background`);
+  assert.equal(log.includes('paused'), false);
+
+  // The page follows nothing any more that others can see.
+  fake.onPoll = () => ({ json: { events: [], position: '1', reset: null, refused: [] } });
+  await until(() => log.at(-1) === 'paused');
+});
+
 test('an error in one function of the page does not stop the others', async () => {
   const client = connect();
   const mistake = new Error('Mistake of the page');

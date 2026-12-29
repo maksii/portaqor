@@ -24,8 +24,8 @@ export interface LiveHost {
   open(json: string, accept: string, signal: AbortSignal): Promise<Response>;
   /** Reads a job, with safe repeats. */
   readJob(id: string, signal: AbortSignal): Promise<JobState>;
-  /** True while the connection has to rest because the tab is hidden. */
-  hidden(): boolean;
+  /** 1 when the tab was hidden for a while, 2 when the browser has suspended it. */
+  hidden(): number;
   /** Opt-in delivery across browsers. Only the server can decide which session has the lease. */
   subscribe?(types: readonly string[], scopes: () => readonly Scope[], handlers: FollowHandlers, signal: AbortSignal): void;
   notify?(): void;
@@ -88,6 +88,8 @@ export class Live {
   /** Why the last attempt failed, until one succeeds. */
   #outage: PortaqorError | undefined;
   #resting = false;
+  /** Others see who follows one of these scopes, so the connection stays while the tab is only hidden. */
+  #present = false;
 
   constructor(host: LiveHost) {
     this.#host = host;
@@ -135,10 +137,15 @@ export class Live {
     if (this.#mode !== 'live') this.#round.abort();
   }
 
-  /** Ends the current connection. The loop decides what comes next. */
+  /** The tab is hidden. Ends the current connection unless somebody counts on it. */
   interrupt(): void {
+    if (!this.#away()) return;
     if (this.#followers.size) this.#pause();
     this.#round.abort();
+  }
+
+  #away(): boolean {
+    return this.#host.hidden() > (this.#present ? 1 : 0);
   }
 
   #pause(): void {
@@ -232,7 +239,7 @@ export class Live {
       let cause: PortaqorError | undefined;
       let switching = false;
       try {
-        if (this.#host.hidden()) {
+        if (this.#away()) {
           await this.#rest(signal);
         }
         if (pollingSince && since(pollingSince) >= times.streamAgain) {
@@ -244,7 +251,7 @@ export class Live {
         if (pollingSince) {
           await this.#poll(signal);
           lost = 0;
-          delay = times.poll;
+          delay = this.#host.hidden() ? times.hidden : times.poll;
           broken = false;
         } else {
           const reason = await this.#stream(signal);
@@ -377,7 +384,7 @@ export class Live {
             const readAgain = behind !== undefined || (opening && (first || !!this.#outage));
             clearInterval(behind);
             behind = undefined;
-            this.#opened(asked, data['refused'], 'live');
+            this.#opened(asked, data, 'live', opening);
             this.#announce(resetEarly, readAgain, opening);
             resetEarly = false;
           } else if (event.event === 'reset') {
@@ -431,8 +438,9 @@ export class Live {
     const limit = AbortSignal.any([signal, AbortSignal.timeout(times.tokenRequest)]);
     let answer: Record<string, unknown>;
     try {
-      // Unlike a one-off JSON read, an active poll renews presence on registered scopes.
-      const response = await this.#host.open(this.#body(asked), 'application/json; presence=1', limit);
+      // Unlike a one-off JSON read, an active poll renews presence on registered scopes. 2 asks for longer, because
+      // browsers slow the timers of a hidden tab.
+      const response = await this.#host.open(this.#body(asked), `application/json; presence=${this.#host.hidden() + 1}`, limit);
       answer = asRecord(await response.json());
     } catch (error) {
       signal.throwIfAborted();
@@ -440,7 +448,7 @@ export class Live {
     }
     signal.throwIfAborted();
     this.#received(started);
-    this.#opened(asked, answer['refused'], 'polling');
+    this.#opened(asked, answer, 'polling', true);
     this.#announce(typeof answer['reset'] === 'string', first);
     for (const item of Array.isArray(answer['events']) ? answer['events'] : []) {
       signal.throwIfAborted();
@@ -469,7 +477,9 @@ export class Live {
   }
 
   /** The server has accepted the request. */
-  #opened({ jobs, scopes }: Asked, refused: unknown, mode: LiveMode): void {
+  #opened({ jobs, scopes }: Asked, { refused, present }: Record<string, unknown>, mode: LiveMode, opening: boolean): void {
+    // A later ready of the same stream says nothing about it.
+    if (opening) this.#present = present === true;
     const topics: RefusedTopic[] = [...jobs.map(job => ({ job })), ...scopes];
     for (const index of Array.isArray(refused) ? refused : []) {
       const topic: RefusedTopic | undefined = topics[index];

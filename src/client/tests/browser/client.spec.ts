@@ -177,6 +177,23 @@ test('a hidden tab closes its stream after 30 seconds and continues when it is s
   expect(portal.fake.tokenRequests).toHaveLength(2);
 });
 
+test('a hidden tab that others count on keeps its stream', async ({ page, portal }) => {
+  portal.fake.onStream = stream => stream.send('ready', { refused: [], present: true }, '1');
+  await page.clock.install();
+  await portal.open(clientPage());
+  await page.evaluate(topics => void follow(topics), scope);
+  await expect.poll(() => readLog(page)).toContain('ready');
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await page.clock.fastForward(35_000);
+  portal.fake.lastStream.send('changed', { scope: 'case', key: ada }, '2');
+  await expect.poll(() => readLog(page)).toContain(`changed ${ada}`);
+  expect(portal.fake.lastStream.closed).toBe(false);
+  expect(await readLog(page)).not.toContain('paused');
+});
+
 test('nobody at the page for 30 minutes: no more tokens until there is input', async ({ page, portal }) => {
   await page.clock.install();
   await portal.open(clientPage());

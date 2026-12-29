@@ -9,7 +9,8 @@ import { times } from '../src/time.ts';
 const root = fileURLToPath(new URL('..', import.meta.url));
 const { name, version, exports, jsdelivr, dependencies } = JSON.parse(await readFile(`${root}package.json`, 'utf8'));
 const licence = await readFile(`${root}LICENSE`, 'utf8');
-const banner = `/*!\n * ${name} ${version}\n *\n${licence.trim().replaceAll(/^/gm, ' * ').replaceAll(/ +$/gm, '')}\n */`;
+// Every visitor downloads this, so it names the licence instead of repeating it. The package and the repository hold the text.
+const banner = `/*! ${name} ${version} | ${/^Copyright .+$/m.exec(licence)[0]} | MIT License: https://github.com/maksii/portaqor/blob/main/LICENSE */`;
 const base = `portaqor-client-${version}`;
 
 // Publish the module namespace directly, without a CommonJS wrapper or a second list of exports.
@@ -82,7 +83,7 @@ check(dependencies === undefined, 'The client must not have dependencies.');
 
 for (const format of ['esm', 'iife']) {
   const suffix = format === 'esm' ? '.js' : '.classic.js';
-  const core = await bundle('index', 'Portaqor', format, base + suffix, 16 * 1024);
+  const core = await bundle('index', 'Portaqor', format, base + suffix, 15 * 1024);
   const helpers = await bundle('browser', 'PortaqorBrowser', format, base + '.browser' + suffix, 3 * 1024);
   // The helpers receive the page's client. They must never ship another copy, even in a worker.
   for (const file of helpers) check(!core.includes(file), `The browser helpers and client both include ${file}.`);

@@ -260,7 +260,7 @@ export class Fake {
       if (special) {
         return special;
       }
-      if (call.headers['accept'] === 'application/json; presence=1') {
+      if (call.headers['accept']?.startsWith('application/json; presence=')) {
         return this.onPoll(call);
       }
       const stream = new FakeStream(call, response);

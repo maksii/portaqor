@@ -2,7 +2,7 @@
 
 Use the [Portaqor browser client](https://www.npmjs.com/package/portaqor) on Microsoft Power Pages
 to call backend operations, follow jobs, transfer files and receive live updates. The client keeps the
-portal token in memory and renews it when needed. The core has no runtime dependencies and is under 16 KiB gzipped.
+portal token in memory and renews it when needed. The core has no runtime dependencies and is under 15 KiB gzipped.
 
 The .NET host uses [Portaqor](https://www.nuget.org/packages/Portaqor) and optionally
 [Portaqor.Admin](https://www.nuget.org/packages/Portaqor.Admin). See the [setup guide](../../docs/guides/installation.md#6-your-host).
@@ -254,7 +254,7 @@ job = await portaqor.startJob('orders.import', { accountId, dryRun: true }, { fi
 | --- | --- |
 | `id`, `key` | The key exists only for a visitor's job |
 | `existing` | True when `startJob` started nothing, because [this job was running already](../../docs/contracts.md#one-job-at-a-time) |
-| `state()` | Current [state](../../docs/contracts.md#job-states), progress, data and result |
+| `state()` | Current [state](../../docs/contracts.md#job-states), progress, data and result, or `discarded` when the backend no longer keeps them |
 | `finished(onState, { signal, onMessage, onMode })` | Follows the job and returns its final state, also when it failed. Optional `onMessage` receives messages on that stream, and `onMode` tells about [outages](#live-updates) |
 | `sendInput(name, value)` | Answers a job in state `waiting`; `state.waitingFor` names the input |
 | `cancel()` | Asks the job to stop |
@@ -551,8 +551,9 @@ Pass job handles from the same client that follows them.
   in every tab of one app. A scope separates coordination, without granting access. Other browsers,
   profiles and devices renew independently and can learn of sign-out at different times.
 - **Opened in the background.** A page that starts hidden requests no token and no updates until the user first looks at it.
-- **Returning after sleep.** A hidden tab pauses live updates after 30 seconds. A page freeze or
-  `pagehide` pauses them immediately. On return from suspension the client checks the session and
+- **Returning after sleep.** A hidden tab pauses live updates after 30 seconds, unless it follows a scope with
+  [presence](../../docs/guides/presence.md): then it stays connected, because others count on it. A page freeze or
+  `pagehide` pauses every tab immediately. On return from suspension the client checks the session and
   refreshes even with a valid event cursor. A mounted view cancels its old read and requests a fresh
   snapshot. Raw subscribers should read again on `onReset`. After a long gap, use that snapshot to
   rebuild the screen. Some notices may already have expired.
@@ -740,7 +741,7 @@ never write data into the page as HTML.
 
 ```bash
 npm ci
-npm run build           # type check, modules, classic scripts, declarations, gzip limits of 16 KiB (core) and 3 KiB (helper)
+npm run build           # type check, modules, classic scripts, declarations, gzip limits of 15 KiB (core) and 3 KiB (helper)
 npm test                # Node, with a small fake server
 npm run test:browser    # Chromium, Firefox and WebKit in Docker, runs the examples of this file
 npm run pack:check      # content of the package, and use from TypeScript
