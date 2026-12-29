@@ -38,6 +38,8 @@ internal sealed class TopicQuestions(IJobAccess jobs, IAccessControl access, Reg
         }
     }
 
+    private readonly bool _hasIntervals = registrations.Scopes.Values.Any(scope => scope.RecheckEvery is not null);
+
     // Default streams keep the 60-second revocation bound, including the time until their next check.
     private readonly TimeSpan _maxAge = settings.MaxDecisionAge < LiveStreams.MostAge ? settings.MaxDecisionAge : LiveStreams.MostAge;
 
@@ -45,7 +47,7 @@ internal sealed class TopicQuestions(IJobAccess jobs, IAccessControl access, Reg
     public Task<IReadOnlyDictionary<Question, TopicAnswer>> RecheckAsync(
         CallState call, LiveStreams streams, Receiver receiver, TimeSpan limit, CancellationToken cancellationToken)
     {
-        var retained = new Dictionary<Question, long>();
+        var retained = _hasIntervals ? new Dictionary<Question, long>() : null;
         return AskAsync(call, streams.QuestionsOf(receiver, retained), limit, cancellationToken, retained: retained);
     }
 
@@ -117,7 +119,16 @@ internal sealed class TopicQuestions(IJobAccess jobs, IAccessControl access, Reg
         IReadOnlyDictionary<Question, long>? retained, CancellationToken cancellationToken)
     {
         var results = new TopicAnswer[questions.Count];
-        var due = new List<int>();
+        if (questions.Count == 1 && (retained is null || !retained.ContainsKey(questions[0])))
+        {
+            var question = questions[0];
+            var reasons = withReasons ? new string?[1] : null;
+            var answers = await access.DecideScopesAsync(call, [(question.Scope!, question.Key)], Age(question.Scope!), reasons, cancellationToken);
+            results[0] = new TopicAnswer(answers[0], AddressOf(call.Site, question), PresenceOf(call.Site, question), Reason: reasons?[0]);
+            return results;
+        }
+
+        var due = new List<int>(questions.Count);
         for (var i = 0; i < questions.Count; i++)
         {
             var question = questions[i];

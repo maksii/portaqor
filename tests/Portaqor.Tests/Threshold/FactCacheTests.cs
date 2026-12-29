@@ -32,6 +32,42 @@ public sealed class FactCacheTests
         (await cache.GetAsync(key, maxAge ?? Minute, DataversePurpose.Pages, token ?? Token)).Value;
 
     [Fact]
+    public async Task Secondary_keys_cover_pending_loads_and_leave_with_evictions_failures_and_refusals()
+    {
+        var index = new Dictionary<int, HashSet<string>> { [0] = [] };
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var counter = 0;
+        var cache = new FactCache<string, int>(_time, 10, _ => 1, async (keys, _, token) =>
+        {
+            var n = ++counter;
+            if (n == 1)
+            {
+                started.SetResult();
+                await resume.Task.WaitAsync(token);
+            }
+            if (keys.Contains("failed")) throw new InvalidOperationException();
+            return keys.ToDictionary(key => key, key => new Fact<int>(n, Keep: key != "denied"));
+        }, (key, add) =>
+        {
+            if (add) index[0].Add(key);
+            else index[0].Remove(key);
+        });
+        var request = GetAsync(cache);
+        await started.Task;
+        cache.ClearIndexed(index, 0);
+        resume.SetResult();
+        Assert.Equal(2, await request);
+        await GetAsync(cache, key: "denied");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => GetAsync(cache, key: "failed"));
+        Assert.Equal("ada", Assert.Single(index[0]));
+        for (var i = 0; i < 30; i++) await GetAsync(cache, key: $"key{i}");
+        Assert.InRange(index[0].Count, 1, 10);
+        cache.ForgetAll();
+        Assert.Empty(index[0]);
+    }
+
+    [Fact]
     public async Task A_fact_is_used_until_it_is_as_old_as_the_caller_allows()
     {
         var cache = Cache();

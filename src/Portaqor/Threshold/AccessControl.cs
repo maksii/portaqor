@@ -176,7 +176,7 @@ internal sealed partial class AccessControl(
         }
         catch (PortaqorException exception) when (exception.InnerException is DataverseException { Code: var code } && DataverseProblem.IsActingRefused(code))
         {
-            decision = Decision.Denied(new AuthorizationInfo(request.Rules.Rule.ToString()!, caller.RoleNames), DataverseProblem.ActingRefused);
+            decision = Decision.Denied(new AuthorizationInfo(request.Rules.Rule.Description, caller.RoleNames), DataverseProblem.ActingRefused);
         }
 
         return (await explainer.ExplainAsync(request, caller, decision, cancellationToken), decision);
@@ -184,7 +184,7 @@ internal sealed partial class AccessControl(
 
     private async Task<Decision> DecideAsync(AccessRequest request, Caller caller, CancellationToken cancellationToken)
     {
-        var authorization = new AuthorizationInfo(request.Rules.Rule.ToString()!, caller.RoleNames);
+        var authorization = new AuthorizationInfo(request.Rules.Rule.Description, caller.RoleNames);
         if (caller.Refusal is { } refusal) return Decision.Denied(authorization, refusal);
         try
         {
