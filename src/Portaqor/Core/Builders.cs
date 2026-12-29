@@ -858,6 +858,20 @@ public sealed class ScopeBuilder
     }
 
     /// <summary>
+    /// Lets signed-in viewers exchange temporary messages on this site and key, with everybody or chosen viewers.
+    /// Tracks presence and gives pages opaque references to the viewers. Any participant can end a conversation for everybody in it.
+    /// All data is lost on a database crash and deleted when the last participant leaves.
+    /// </summary>
+    /// <typeparam name="TMessage">Validated like operation input. Each message takes at most 4 KiB.</typeparam>
+    /// <param name="keep">How many of the latest messages to show, from 1 to 100.</param>
+    /// <param name="idle">End the conversation this long after the last send, from one second to 24 hours.</param>
+    public ScopeBuilder Conversations<TMessage>(int keep, TimeSpan idle) where TMessage : class
+    {
+        _draft.Once(nameof(Conversations)).Conversation = (typeof(TMessage), keep, idle);
+        return this;
+    }
+
+    /// <summary>
     /// Pages may say more about their contact, such as the part of the form or that somebody is typing: <c>view.setPresence(value)</c> in the browser.
     /// Handlers read it with <see cref="ILivePresence.ViewersAsync{TDetails}"/>. Needs <see cref="TrackPresence(bool, bool)"/> with contact IDs, and always
     /// announces changes, also those of the details. They belong to the open page and end with it.
@@ -872,8 +886,8 @@ public sealed class ScopeBuilder
     }
 
     /// <summary>
-    /// How long a contact still counts after the last page was closed, so that a change of page is no leave and join. Only for a scope that announces changes.
-    /// Default: 1.2 seconds, and 5 seconds with <see cref="Details{TDetails}"/>.
+    /// How long a contact still counts after the last page was closed, so that a change of page is no leave and join.
+    /// The default is 1.2 seconds for scopes announcing changes and 5 seconds with details or conversations.
     /// </summary>
     /// <param name="time">1 to 30 seconds. Pages hear of a leave up to a second later.</param>
     public ScopeBuilder LeaveAfter(TimeSpan time)

@@ -313,8 +313,44 @@ export interface Following extends Subscription {
   setPresence(value: unknown): void;
 }
 
+/** A message in an open conversation. */
+export interface ConversationEntry<T> {
+  /** Increasing within one conversation, including messages that have fallen off the list. */
+  readonly sequence: number;
+  /** Opaque viewer reference for this key and visit. */
+  readonly from: string;
+  readonly data: T;
+}
+
+/** One site's temporary conversation on a followed key. Nothing is saved in browser storage. */
+export interface Conversation<T = unknown> extends Subscription {
+  /** Your reference after the first read. */
+  readonly me: string | undefined;
+  /** Current viewers, including you. */
+  readonly viewers: readonly string[];
+  /** Active private conversations that include you. Each list can be passed back to view.conversation. */
+  readonly private: readonly (readonly string[])[];
+  /** Oldest first. */
+  readonly entries: readonly ConversationEntry<T>[];
+  /** Retained messages from others since your last mark on any tab. */
+  readonly unread: number;
+  /** Refresh without marking anything read. */
+  read(): Promise<void>;
+  /** Start if needed. Pass the same UUID to retry a send in the same conversation. */
+  send(data: T, request?: string): Promise<void>;
+  /** Mark through the last entry you have seen. */
+  markRead(): Promise<void>;
+  /** Delete the current conversation for everybody in it. */
+  end(): Promise<void>;
+}
+
 /** One screen's work. Each view shares the client but has its own lifecycle. */
 export interface View extends Following {
+  /**
+   * On a view with one scope. Choose all viewers or give opaque references to the people to include.
+   * With a callback the client reads on its own while the page is active and calls back on each change.
+   */
+  conversation<T = unknown>(audience: 'all' | readonly string[], onChange?: (chat: Conversation<T>) => void): Conversation<T>;
   /** Aborted on close, refusal, session loss or cancellation by the parent. */
   readonly signal: AbortSignal;
   /** Request a fresh read, also before `minInterval` is over. Repeated requests during a read share a single follow-up read. */

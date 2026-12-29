@@ -648,10 +648,18 @@ internal sealed partial class RegistrationsBuilder
         else Also(label, draft.Also, target, draft.Rule);
         var details = draft.Details is null ? null : Input($"{label}, Details", draft.Details);
         if (draft.Details is not null && draft.Presence is not PresenceMode.Viewers) _problems.Add($"{label}: Details needs TrackPresence(includeContactIds: true), because it says something about each contact.");
+        ConversationDefinition? conversation = null;
+        if (draft.Conversation is { } chat && Input($"{label}, Conversations", chat.Message) is { } message)
+        {
+            if (chat.Keep is < 1 or > 100) _problems.Add($"{label}: Conversations keeps 1 to 100 messages.");
+            if (chat.Idle < TimeSpan.FromSeconds(1) || chat.Idle > TimeSpan.FromHours(24)) _problems.Add($"{label}: Conversations takes an idle time from one second to 24 hours.");
+            conversation = new ConversationDefinition(message, chat.Keep, chat.Idle);
+        }
+
         var announces = draft.AnnouncesPresence || draft.Details is not null;
         if (draft.LeaveAfter is { } leave)
         {
-            if (!announces) _problems.Add($"{label}: LeaveAfter needs TrackPresence(announceChanges: true) or Details. Without them a closed page is gone at once.");
+            if (!announces && conversation is null) _problems.Add($"{label}: LeaveAfter needs TrackPresence(announceChanges: true), Details or Conversations. Without them a closed page is gone at once.");
             if (leave < TimeSpan.FromSeconds(1) || leave > TimeSpan.FromSeconds(30)) _problems.Add($"{label}: LeaveAfter takes 1 to 30 seconds.");
         }
 
@@ -660,10 +668,11 @@ internal sealed partial class RegistrationsBuilder
         return new ScopeDefinition
         {
             Name = draft.Name,
-            Presence = draft.Presence,
+            Conversation = conversation,
+            Presence = draft.Presence == PresenceMode.Off && conversation is not null ? PresenceMode.Counts : draft.Presence,
             AnnouncesPresence = announces,
             Details = details,
-            LeaveAfter = draft.LeaveAfter ?? (draft.Details is null ? ScopeDefinition.DefaultLeave : ScopeDefinition.DefaultLeaveWithDetails),
+            LeaveAfter = draft.LeaveAfter ?? (draft.Details is null && conversation is null ? ScopeDefinition.DefaultLeave : ScopeDefinition.DefaultLeaveWithDetails),
             Data = new DataRules { Label = label, Rule = draft.Rule, Target = target, Table = draft.Table, Named = draft.Table is null ? Privilege.None : Privilege.Read, Also = draft.Also ?? Privilege.None },
             Sites = sites,
             SharedWith = OtherSites(label, draft.SharedWith, sites),

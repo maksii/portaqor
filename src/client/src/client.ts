@@ -13,7 +13,7 @@ import { TabData } from './store.ts';
 import { sessionKey, Tabs } from './tabs.ts';
 import { orAborted, times } from './time.ts';
 import { TokenSource } from './token.ts';
-import { encodeInput, readRecord, readResult, Transport, type Read, type Request } from './transport.ts';
+import { encodeInput, newKey, readRecord, readResult, Transport, type Read, type Request } from './transport.ts';
 import type {
   CallOptions,
   ClientOptions,
@@ -390,6 +390,16 @@ export class PortaqorClient extends EventTarget {
 
   mount<T = unknown>(topics: Topics, options: MountOptions<T>): View {
     return mount(this, topics, options);
+  }
+
+  /** @internal Pass a key explicitly so the transport need not remember the text of an unanswered call. */
+  async conversation(body: unknown, signal: AbortSignal, automatic: boolean): Promise<Record<string, unknown>> {
+    if (automatic) {
+      await this.#pace.turn('conversation', signal);
+      if (this.#page.idle || this.#page.hidden) throw new PortaqorError('idle', 'The view is paused.');
+    }
+    const defer = (seconds: number) => this.#pace.defer('conversation', seconds);
+    return this.#call({ path: '/conversation', key: newKey(), json: encodeInput(body), defer }, { signal }, readRecord);
   }
 
   endSession(): void {

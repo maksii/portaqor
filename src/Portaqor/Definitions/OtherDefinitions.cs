@@ -5,11 +5,15 @@ using Portaqor.Configuration;
 
 namespace Portaqor.Definitions;
 
+internal sealed record ConversationDefinition(InputContract Message, int Keep, TimeSpan Idle);
+
 internal enum PresenceMode { Off, Counts, Viewers }
 
 /// <summary>Something pages can follow.</summary>
 internal sealed class ScopeDefinition
 {
+    public ConversationDefinition? Conversation { get; init; }
+
     public PresenceMode Presence { get; init; }
 
     /// <summary>Followers are told when a contact joins or leaves a key. Never without <see cref="Presence"/>.</summary>

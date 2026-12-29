@@ -318,6 +318,11 @@ internal sealed class ContactData(IDatabase database, WorkUnits units, IJobContr
         work.Add(WorkPhase.Write, PresenceWriter.LockStatement, []);
         work.Add(WorkPhase.Write, EraseDetails, Key(entry.Environment, contactId));
         work.Add(WorkPhase.Write, ErasePresence, [.. Key(entry.Environment, contactId), Parameters.Texts(PresenceSweep.Announcing(registrations))]);
+        // After the calls holding a lease have committed their last changes.
+        work.Add(WorkPhase.Write, """
+            DELETE FROM portaqor.conversation WHERE environment = $1 AND
+                ($2 = ANY(contacts) OR strpos(lower(scope_key), $2::uuid::text) > 0 OR strpos(lower(scope_key), replace($2::uuid::text, '-', '')) > 0)
+            """, Key(entry.Environment, contactId));
         work.Ring(Hints.Event);
         // No instance may keep what it had read about the contact.
         work.Ring($"{Hints.Access}contact/{entry.Environment}/{contactId:D}");
