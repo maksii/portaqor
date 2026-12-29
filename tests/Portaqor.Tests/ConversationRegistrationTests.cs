@@ -16,13 +16,14 @@ public sealed class ConversationRegistrationTests
         Assert.False(scope.AnnouncesPresence);
         Assert.Equal(TimeSpan.FromSeconds(5), scope.LeaveAfter);
         Assert.Equal((50, idle, typeof(Approval)), (scope.Conversation!.Keep, scope.Conversation.Idle, scope.Conversation.Message.Type));
-        Assert.Equal(ConversationHistory.Retained, scope.Conversation.Options.History);
+        Assert.Equal(ConversationHistory.SinceJoin, scope.Conversation.Options.History);
+        Assert.Equal(ConversationInvitation.JoinWhenInvited, scope.Conversation.Options.Invitation);
         foreach (var options in new ConversationOptions[]
         {
             new() { MinParticipants = 0 }, new() { MinParticipants = 3, MaxViewers = 2 },
             new() { MinParticipants = 3, Audience = ConversationAudience.PrivateOnly, MaxPrivateParticipants = 2 },
-            new() { Keep = 3 }, new() { Keep = 0 }, new() { Idle = TimeSpan.Zero }, new() { Idle = TimeSpan.FromHours(2) },
-            new() { Invitation = ConversationInvitation.OnFirstAccess }, new() { Invitation = (ConversationInvitation)99 },
+            new() { KeepAtMost = 3 }, new() { KeepAtMost = 0 }, new() { IdleAtMost = TimeSpan.Zero }, new() { IdleAtMost = TimeSpan.FromHours(2) },
+            new() { History = ConversationHistory.Retained, Invitation = ConversationInvitation.JoinOnFirstUse }, new() { Invitation = (ConversationInvitation)99 },
             new() { History = (ConversationHistory)44 }, new() { End = (ConversationEnd)44 }, new() { Audience = (ConversationAudience)44 },
             new() { MaxMessageBytes = 4097 }, new() { MaxViewers = 1001 }, new() { MaxPrivateParticipants = 1 }, new() { MaxPrivateConversations = 51 },
         })

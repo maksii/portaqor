@@ -12,7 +12,7 @@ on the server. A browser preference controls what that page does. A different pa
 
 | Decision | Where to make it |
 | --- | --- |
-| Should new participants see earlier messages? | [Choose per room](presence.md#choose-who-sees-earlier-messages) with `ConversationHistory.Retained` or `SinceJoin`. Set the audience, limits, end permission and unread tracking there too. Return null from the selector to refuse a key. |
+| Should new participants see earlier messages? | [Choose per room](presence.md#choose-who-sees-earlier-messages) with `ConversationHistory.SinceJoin` (default) or `Retained`. Set the audience, limits, end permission and unread tracking there too. Return null from the selector to refuse a key. |
 | May pages learn who is present? | [Register presence](presence.md) separately from contact IDs, arrival announcements and detail changes. Set the delay for departures and whether background polls extend a visit. Limit or disable the [contact card cache](../contracts.md#names-of-contacts). |
 | Who receives a hint? Can it arrive later? | [Choose per message](live-updates.md) whether to require named recipients, permit replay or deliver in one active tab. Use `KeptFor` to shorten its lifetime. Withdrawal cannot recall a message already delivered. |
 | Does shared data belong in backups? | [Choose storage](#shared-state-and-backups) per value type. Use server-only state for data pages should never see. Require an audience, silence change hints or tie expiry to presence. A write can set an earlier deadline. |

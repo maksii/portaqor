@@ -2591,9 +2591,9 @@ deny the request. See [choosing by key](guides/presence.md#choose-who-sees-earli
 
 | Server option | Default and choices |
 | --- | --- |
-| `History` | `ConversationHistory.Retained` or `SinceJoin`. The latter hides earlier entries and counts on every reply. Sequences start at 1 for each visit |
-| `Invitation` | `ConversationInvitation.AtSelection` by default. With `SinceJoin`, use `OnFirstAccess` to omit messages sent before the invitee opens, reads or sends in that private conversation |
-| `Keep`, `Idle` | By default the registration's limits. Override either for this key, from one message or one second up to the registered limit |
+| `History` | `ConversationHistory.SinceJoin` by default. It hides earlier entries and counts on every reply. Sequences start at 1 for each visit. Choose `Retained` to show the backlog |
+| `Invitation` | `ConversationInvitation.JoinWhenInvited` by default. With `SinceJoin`, use `JoinOnFirstUse` to omit messages sent before the invitee opens, reads or sends in that private conversation |
+| `KeepAtMost`, `IdleAtMost` | Optional tighter limits for a key. The registration supplies both limits when omitted. Set either from one message or one second up to the registered maximum |
 | `Audience` | `ConversationAudience.Both`, `EveryoneOnly` or `PrivateOnly`. With `PrivateOnly`, a read without `viewers` still discovers viewers and private groups but returns no public conversation |
 | `End` | `ConversationEnd.Participant`, `Starter` or `Automatic`. Automatic refuses manual ends. The idle time, last departure and erasure always apply |
 | `MinParticipants` | 1 to `MaxViewers`, default 1. Once messages exist the room ends below this many active participants. A private room must select at least this many viewers, including its starter |

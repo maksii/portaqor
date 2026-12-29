@@ -45,11 +45,11 @@ internal sealed partial class ConversationStore(NpgsqlConnection connection, Sit
         stamp[0] = (byte)options.History;
         stamp[1] = (byte)options.Invitation;
         stamp[2] = options.TrackUnread ? (byte)1 : (byte)0;
-        stamp[3] = (byte)(options.Keep ?? definition.Keep);
+        stamp[3] = (byte)(options.KeepAtMost ?? definition.Keep);
         BinaryPrimitives.WriteUInt16LittleEndian(stamp[4..], (ushort)options.MinParticipants);
         stamp[6] = 1; // Per-entry storage format, isolated from hosts that overwrite a whole history.
         stamp[7] = options.ShowTime ? (byte)1 : (byte)0;
-        BinaryPrimitives.WriteInt64LittleEndian(stamp[8..], (options.Idle ?? definition.Idle).Ticks);
+        BinaryPrimitives.WriteInt64LittleEndian(stamp[8..], (options.IdleAtMost ?? definition.Idle).Ticks);
         return [Guid.Empty, new Guid(stamp)];
     }
 
@@ -259,7 +259,7 @@ internal sealed partial class ConversationStore(NpgsqlConnection connection, Sit
         await CheckOpenAsync(id, group.Me, audience, group.Viewers, token);
         if (options.History != ConversationHistory.SinceJoin) return (id, new History([]));
         var joined = new Dictionary<Guid, long> { [group.Me] = 0 };
-        if (options.Invitation == ConversationInvitation.AtSelection)
+        if (options.Invitation == ConversationInvitation.JoinWhenInvited)
             foreach (var invited in audience) joined[invited] = 0;
         return (id, new History([], joined));
     }
@@ -288,7 +288,7 @@ internal sealed partial class ConversationStore(NpgsqlConnection connection, Sit
         Guid[] contacts = [.. known.Where(viewers.ContainsKey).Select(person => viewers[person])];
         await using var save = AtKey(Save, Ids(group.Address), Parameters.Id(id), Parameters.Id(contact), Ids(members), Ids(contacts),
             new NpgsqlParameter<byte[]> { TypedValue = JsonSerializer.SerializeToUtf8Bytes(history, PortaqorJson.Plain) },
-            Parameters.Time(options.Idle ?? definition.Idle), new NpgsqlParameter<bool> { TypedValue = sent },
+            Parameters.Time(options.IdleAtMost ?? definition.Idle), new NpgsqlParameter<bool> { TypedValue = sent },
             Parameters.Number(history.Last == 0 ? 1 : options.MinParticipants));
         await save.ExecuteNonQueryAsync(token);
     }
@@ -349,7 +349,7 @@ internal sealed partial class ConversationStore(NpgsqlConnection connection, Sit
             Parameters =
             {
                 Parameters.Text(site.Environment.Name), Parameters.Text(site.Name), Parameters.Id(id), Parameters.Id(contact),
-                Parameters.Id(request.Request), Parameters.Number(sequence - (options.Keep ?? definition.Keep)), Parameters.Number(sequence),
+                Parameters.Id(request.Request), Parameters.Number(sequence - (options.KeepAtMost ?? definition.Keep)), Parameters.Number(sequence),
                 Parameters.Id(me), new NpgsqlParameter<byte[]> { TypedValue = data },
             },
         };

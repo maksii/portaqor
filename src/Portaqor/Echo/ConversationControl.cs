@@ -9,7 +9,7 @@ internal sealed partial class ConversationStore
     private async Task CheckOpenAsync(Guid id, Guid me, Guid[] audience, Dictionary<Guid, Guid> viewers, CancellationToken token)
     {
         if (options is { CanOpen: null, OnChange: null, ResolveAuthors: false }) return;
-        var remember = options.CanOpen is null ? TimeSpan.Zero : options.RememberEndFor ?? options.Idle ?? definition.Idle;
+        var remember = options.CanOpen is null ? TimeSpan.Zero : options.RememberEndFor ?? options.IdleAtMost ?? definition.Idle;
         // A new visit changes a reference, but it does not change the people in the private group.
         Guid[] recipients = options.CanOpen is not null ? [.. audience.Select(person => viewers[person]).Order()] : [];
         if (options.CanOpen is { } allow)
