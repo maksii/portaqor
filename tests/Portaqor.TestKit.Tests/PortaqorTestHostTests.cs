@@ -134,6 +134,26 @@ public sealed class PortaqorTestHostTests
     }
 
     [Fact]
+    public async Task Two_workers_can_lose_the_same_job_in_succession()
+    {
+        var runs = new ConcurrentQueue<string>();
+        await using var env = await PortaqorTestHost.StartAsync(p => p.Job<None, Copied>("copy").WithoutRecord("test").Allow(Rule.SignedIn()).StartableByPages().Attempts(3)
+            .Handle(async (context, _, cancel) =>
+            {
+                foreach (var step in new[] { "lines", "totals" })
+                    await context.StepAsync(step, (_, _) => { runs.Enqueue($"{step} {context.Attempt}"); return Task.FromResult(1); }, cancel);
+                return new Copied($"attempt {context.Attempt}");
+            }), null, Cancel);
+        await using var other = await env.StartAnotherAsync(Cancel);
+        env.LoseWorkerAfter("lines");
+        other.LoseWorkerAfter("totals");
+        var job = await env.PageClient(env.Dataverse.Contact("Ada")).StartJobAsync("copy", cancellationToken: Cancel);
+        Assert.Equal("attempt 3", (await job.ResultAsync<Copied>(Cancel).WaitAsync(TimeSpan.FromSeconds(4), Cancel)).Name);
+        Assert.Equal(["lines 1", "totals 2"], runs);
+        Assert.Equal(2, await WorkersOfAsync(env, job.Id));
+    }
+
+    [Fact]
     public async Task A_page_sends_and_gets_files()
     {
         await using var env = await PortaqorTestHost.StartAsync(p =>
@@ -223,7 +243,7 @@ public sealed class PortaqorTestHostTests
         dataverse.Site("customers", DataModel.Enhanced).Role("Reader");
         Assert.Contains("There are: ", Assert.Throws<ArgumentException>(() => dataverse.Contact("Ada", role: "Writer")).Message, StringComparison.Ordinal);
         Assert.Equal("Lovelace", dataverse.Find("contact", dataverse.Contact("Ada King Lovelace", "Reader", new { mobilephone = "1" }))!["lastname"]);
-            }
+    }
 }
 
 public sealed class OrderModule : IPortaqorModule
