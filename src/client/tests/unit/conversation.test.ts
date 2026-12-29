@@ -174,3 +174,94 @@ test('the conversation fake allows only a signed-in POST to reach its handler', 
   assert.equal((await fetch(url, { method: 'POST', headers: { authorization } })).status, 200);
   assert.equal(calls, 1);
 });
+
+test('overlapping reads share a poll and an unchanged history still refreshes the viewers and private groups', async () => {
+  const revision = crypto.randomUUID();
+  const calls: unknown[] = [];
+  fake.onConversation = ({ json }) => {
+    calls.push(json);
+    if (calls.length === 1) return { json: { me, id, revision, viewers: [me], private: [],
+      entries: [{ from: other, sequence: 4, data: { text: 'still here' } }], unread: 1 } };
+    return { json: { me, id, revision, viewers: [me, other], private: [[me, other]], unchanged: true } };
+  };
+  const chat = connect().mount({ scopes: [scope] }, {}).conversation('all');
+  await Promise.all(Array.from({ length: 10 }, () => chat.read()));
+  assert.equal(calls.length, 1);
+  const entries = chat.entries;
+  await chat.read();
+  assert.deepEqual(calls[1], { scope: scope.name, key: scope.key, action: 'read', revision, seenAs: me });
+  assert.equal(chat.entries, entries);
+  assert.equal(chat.unread, 1);
+  assert.deepEqual(chat.viewers, [me, other]);
+  assert.deepEqual(chat.private, [[me, other]]);
+});
+
+test('a write separates two reads and the second one uses its reply', async () => {
+  const actions: string[] = [];
+  const first = crypto.randomUUID(), second = crypto.randomUUID();
+  let afterSend = false;
+  fake.onConversation = ({ json }) => {
+    actions.push(json.action);
+    if (json.action === 'send') afterSend = true;
+    if (afterSend && json.action === 'read') {
+      assert.equal(json.revision, second);
+      return { json: { id, me, revision: second, viewers: [me], private: [], unchanged: true } };
+    }
+    return { json: { id, me, revision: afterSend ? second : first, viewers: [me], private: [],
+      entries: afterSend ? [{ from: me, sequence: 1, data: 'one' }] : [], unread: 0 } };
+  };
+  const chat = connect().mount({ scopes: [scope] }, {}).conversation('all');
+  await Promise.all([chat.read(), chat.send('one'), chat.read()]);
+  assert.deepEqual(actions, ['read', 'send', 'read']);
+  assert.equal(chat.entries[0]!.data, 'one');
+});
+
+test('a host without conditional reads receives one ordinary retry during a rolling upgrade', async () => {
+  const snapshot = { me, id, viewers: [me], private: [], entries: [], unread: 0 };
+  const revision = crypto.randomUUID();
+  let requests = 0;
+  fake.onConversation = ({ json }) => {
+    if (++requests === 1) return { json: { ...snapshot, revision } };
+    if (json.revision) return problem(400, 'invalid');
+    return { json: snapshot };
+  };
+  const chat = connect().mount({ scopes: [scope] }, {}).conversation('all');
+  await chat.read();
+  await chat.read();
+  await chat.read();
+  assert.equal(requests, 4);
+});
+
+test('a short reply can reuse only this viewer’s history in the same room', async () => {
+  const revision = crypto.randomUUID();
+  const chat = connect().mount({ scopes: [scope] }, {}).conversation('all');
+  for (const mismatch of [{ me: other }, { id: crypto.randomUUID() }, { revision: crypto.randomUUID() }]) {
+    const snapshot = { me, id, revision, viewers: [me], private: [] };
+    fake.onConversation = () => ({ json: { ...snapshot, entries: [{ from: me, data: 'old', sequence: 1 }], unread: 0 } });
+    await chat.read();
+    fake.onConversation = () => ({ json: { ...snapshot, ...mismatch, unchanged: true } });
+    await assert.rejects(chat.read(), { code: 'failed' });
+    assert.equal(chat.entries.length, 0);
+  }
+});
+
+test('a change in just one private group wakes the callback, a malformed group cannot replace the last snapshot', async () => {
+  let changes = 0;
+  let groups: unknown = [[me, other]];
+  const revision = crypto.randomUUID();
+  fake.onConversation = ({ json }) => ({ json: {
+    me, id, revision, viewers: [me, other], private: groups,
+    ...(json.revision ? { unchanged: true } : { entries: [], unread: 0 }),
+  } });
+  const chat = connect().mount({ scopes: [scope] }, {}).conversation('all', () => changes++);
+  await until(() => changes === 1);
+  await chat.read();
+  assert.equal(changes, 1);
+  groups = [[me, crypto.randomUUID()]];
+  await chat.read();
+  assert.equal(changes, 2);
+  const known = chat.private;
+  groups = [null];
+  await assert.rejects(chat.read(), { code: 'failed' });
+  assert.equal(chat.private, known);
+});

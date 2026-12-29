@@ -12,7 +12,8 @@ using Portaqor.Threshold;
 namespace Portaqor.Echo;
 
 internal sealed record ConversationRequest(
-    string Scope, string Key, string Action, Guid[]? Viewers = null, Guid? Id = null, Guid? Request = null, UncheckedJson? Data = null, long? Through = null)
+    string Scope, string Key, string Action, Guid[]? Viewers = null, Guid? Id = null, Guid? Request = null, UncheckedJson? Data = null, long? Through = null,
+    Guid? Revision = null, Guid? SeenAs = null)
 {
     public byte[]? Validate(ConversationDefinition definition, IServiceProvider services)
     {
@@ -21,6 +22,8 @@ internal sealed record ConversationRequest(
         if (Id == Guid.Empty || Request == Guid.Empty || (Action, Id, Request, Data, Through) is not
             (("read" or "open", null, null, null, null) or ("send", { }, { }, { }, null) or ("mark", { }, null, null, >= 0) or ("end", { }, null, null, null)))
             throw PortaqorException.InvalidField("action", "Use read, open, send, mark or end with its fields.");
+        if ((Revision is not null || SeenAs is not null) && (Action != "read" || Revision is null || SeenAs is null || Revision == Guid.Empty || SeenAs == Guid.Empty))
+            throw PortaqorException.InvalidField("revision", "Only a read accepts revision and seenAs together.");
         if (Data is null) return null;
         var data = definition.Message.Write(definition.Message.Read(Data.Utf8, services));
         if (data.Length > 4096) throw PortaqorException.InvalidField("data", "A message takes at most 4096 bytes.");
@@ -63,13 +66,20 @@ internal sealed class ConversationEndpoint(
         try
         {
             await using var connection = await database.OpenAsync(cancellationToken);
-            await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
             var store = new ConversationStore(connection, call.Site, contact, request, definition);
-            answer = await store.ApplyAsync(data, cancellationToken);
-            CheckAge();
-            if (caller.Http.Features.Get<AnswerBody>()?.TryKeep(answer.Length) == false)
-                throw new PortaqorException(ErrorCode.Unavailable, "No room for the conversation.") { RetryAfter = TimeSpan.FromSeconds(1) };
-            await transaction.CommitAsync(cancellationToken);
+            if (request.Action == "read" && await store.TryReadAsync(cancellationToken) is { } snapshot)
+            {
+                answer = snapshot;
+                Keep();
+            }
+            else
+            {
+                await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+                answer = await store.ApplyAsync(data, cancellationToken);
+                CheckAge();
+                Keep();
+                await transaction.CommitAsync(cancellationToken);
+            }
         }
         catch (Exception exception) when (DatabaseErrors.TryTranslate(exception, out var translated))
         {
@@ -79,6 +89,12 @@ internal sealed class ConversationEndpoint(
         CheckAge();
         caller.Http.Response.ContentType = "application/json";
         await caller.Http.Response.Body.WriteAsync(answer, cancellationToken);
+
+        void Keep()
+        {
+            if (caller.Http.Features.Get<AnswerBody>()?.TryKeep(answer.Length) == false)
+                throw new PortaqorException(ErrorCode.Unavailable, "No room for the conversation.") { RetryAfter = TimeSpan.FromSeconds(1) };
+        }
 
         void CheckAge()
         {
