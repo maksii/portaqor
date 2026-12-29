@@ -1,4 +1,5 @@
-import { PortaqorError } from './errors.ts';
+import { PortaqorError, report } from './errors.ts';
+import { hasPage } from './page.ts';
 import type { Pace } from './pace.ts';
 import { now, orAborted, since, times } from './time.ts';
 import { encodeInput, readRecord, type Transport } from './transport.ts';
@@ -36,6 +37,7 @@ export class Notifications {
   constructor(transport: Transport, pace: Pace) {
     this.#transport = transport;
     this.#pace = pace;
+    if (!hasPage()) return;
     const options = { signal: this.#closed.signal };
     const check = () => {
       this.#next = 0;
@@ -81,7 +83,7 @@ export class Notifications {
   }
 
   #eligible(): boolean {
-    return !!this.#views.size && document.visibilityState === 'visible' && document.hasFocus?.() !== false;
+    return !!this.#views.size && (!hasPage() || (document.visibilityState === 'visible' && document.hasFocus?.() !== false));
   }
 
   // A slow handler must not delay renewals. Keep settlements queued until a response confirms them.
@@ -223,7 +225,7 @@ export class Notifications {
           const handler = view.handlers[original] ?? view.handlers.onMessage;
           if (handler && !view.signal.aborted) current.set(handler, view.signal);
         } catch (error) {
-          reportError(error);
+          report(error);
           complete = false;
         }
       }
@@ -254,7 +256,7 @@ export class Notifications {
           }
         }
       } catch (error) {
-        reportError(error);
+        report(error);
         return false;
       }
       if (seen.size >= 256) seen.delete(seen.values().next().value!);

@@ -1,8 +1,8 @@
-import { asRecord, PortaqorError } from './errors.ts';
+import { asRecord, asText, codeOf, isPassing, parseRecord, PortaqorError, report } from './errors.ts';
 import { isFinal, isJobState } from './job.ts';
 import { pause } from './pace.ts';
-import { EventParser, type StreamEvent } from './sse.ts';
-import { now, orAborted, since, sleep, sleepUntil, times, type Moment } from './time.ts';
+import { EventParser } from './sse.ts';
+import { now, orAborted, since, sleep, sleepUntil, times, touch, type Moment } from './time.ts';
 import type { FollowHandlers, JobState, LiveMode, RefusedTopic, Scope, Subscription } from './types.ts';
 
 /** What the live connection needs from the client. */
@@ -62,6 +62,7 @@ interface Asked {
   scopes: Scope[];
 }
 
+const topicsOf = ({ jobs, scopes }: Pick<Follower, 'jobs' | 'scopes'>) => [...jobs.keys(), ...scopes.keys()];
 const scopeId = (scope: Scope) => `${scope.name}\n${scope.key}`;
 
 /** One connection that carries everything a page follows: a stream, or repeated questions where streams do not get through. */
@@ -106,7 +107,7 @@ export class Live {
   follow(jobs: string[], scopes: Scope[], handlers: FollowHandlers, messages: boolean, notifications: readonly string[] = []): Subscription {
     const follower: Follower = {
       handlers,
-      messages: messages || notifications.length > 0,
+      messages,
       notifications,
       jobs: new Map(jobs.map(id => [id, undefined])),
       scopes: new Map(scopes.map(scope => [scopeId(scope), scope])),
@@ -115,7 +116,7 @@ export class Live {
       closed: new AbortController(),
     };
     this.#followers.add(follower);
-    for (const topic of [...follower.jobs.keys(), ...follower.scopes.keys()]) {
+    for (const topic of topicsOf(follower)) {
       let group = this.#byTopic.get(topic);
       if (!group) this.#byTopic.set(topic, group = new Set());
       group.add(follower);
@@ -179,8 +180,7 @@ export class Live {
   #remove(follower: Follower, error?: PortaqorError): void {
     // The handler may close the entire client and end this connection again.
     if (!this.#followers.delete(follower)) return;
-    for (const id of follower.jobs.keys()) this.#release(follower, id);
-    for (const id of follower.scopes.keys()) this.#release(follower, id);
+    for (const id of topicsOf(follower)) this.#release(follower, id);
     if (error) tell(follower, 'onEnd', error);
     follower.closed.abort();
     if (this.#followers.size === 0) {
@@ -217,8 +217,8 @@ export class Live {
     }
   }
 
-  #carries({ jobs, scopes, notifications }: Follower): boolean {
-    return (!notifications.length || this.#notices) && [...jobs.keys(), ...scopes.keys()].every(id => this.#carried?.has(id));
+  #carries(follower: Follower): boolean {
+    return (!follower.notifications.length || this.#notices) && topicsOf(follower).every(id => this.#carried?.has(id));
   }
 
   async #run(): Promise<void> {
@@ -274,11 +274,11 @@ export class Live {
           // Others may see this page as gone when it is away for longer than a second.
           delay = lost || ![...this.#followers].some(({ handlers }) => handlers.onPresence) ? pause(lost) : Math.random() * times.presence;
           cause = new PortaqorError('network');
-        } else if (error instanceof PortaqorError && error.code === 'idle') {
+        } else if (codeOf(error) === 'idle') {
           // Waits for the user, who wakes this loop up.
           await this.#rest(signal).catch(() => undefined);
           continue;
-        } else if (error instanceof PortaqorError && (error.code === 'limited' || error.code === 'network' || error.code === 'unavailable')) {
+        } else if (isPassing(error)) {
           cause = error;
           if (error.retryAfter) this.#host.defer(error.retryAfter);
           if (opened && error.code === 'limited') {
@@ -331,13 +331,11 @@ export class Live {
 
   /** After sleep a buffered answer can beat both the browser's resume event and the silence timer. */
   #received(previous: Moment): void {
-    const steady = performance.now(), wall = Date.now();
-    if (Math.max(steady - previous.steady, wall - previous.wall) > times.silence) {
+    if (since(previous) > times.silence) {
       this.#pause();
       throw new Lost('silent');
     }
-    this.#heard.steady = steady;
-    this.#heard.wall = wall;
+    touch(this.#heard);
   }
 
   /** Reads one stream to its end and returns the reason that the server gave. */
@@ -374,7 +372,7 @@ export class Live {
         this.#received(this.#open ? this.#heard : started);
         for (const event of parser.push(value)) {
           signal.throwIfAborted();
-          const data = parse(event);
+          const data = parseRecord(event.data);
           if (event.event === 'end') {
             return data['reason'];
           }
@@ -456,7 +454,7 @@ export class Live {
       this.#deliver(event, asRecord(data));
     }
     signal.throwIfAborted();
-    this.#position = typeof answer['position'] === 'string' ? answer['position'] : null;
+    this.#position = asText(answer['position']) ?? null;
   }
 
   #ask(): Asked {
@@ -662,7 +660,7 @@ export class Live {
         }
       } catch (error) {
         if (signal.aborted) break;
-        if (error instanceof PortaqorError && error.code === 'denied') {
+        if (codeOf(error) === 'denied') {
           this.#refuse({ job: id });
           break;
         }
@@ -686,14 +684,6 @@ export class Live {
   }
 }
 
-function parse(event: StreamEvent): Record<string, unknown> {
-  try {
-    return asRecord(JSON.parse(event.data));
-  } catch {
-    return {};
-  }
-}
-
 /** Calls a function of the page. An error in it must not stop the updates of the others. */
 function tell<K extends keyof FollowHandlers>(
   follower: Follower,
@@ -709,7 +699,7 @@ function tell<K extends keyof FollowHandlers>(
     const result = handler?.(...values);
     if (result) observe(result);
   } catch (error) {
-    reportError(error);
+    report(error);
   }
 }
 
@@ -720,8 +710,8 @@ export function observe(result: unknown, onError?: (error: unknown) => void, sig
   if (onError) {
     void pending.catch(error => {
       if (!signal?.aborted) return onError(error);
-    }).catch(reportError);
+    }).catch(report);
   } else {
-    void pending.catch(reportError);
+    void pending.catch(report);
   }
 }

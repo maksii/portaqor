@@ -1,4 +1,4 @@
-import { asRecord, isJson, PortaqorError, retryAfter } from './errors.ts';
+import { asRecord, asText, isJson, isPassing, parseRecord, PortaqorError, retryAfter } from './errors.ts';
 import { now, orAborted, since, times, type Moment } from './time.ts';
 import type { ClientOptions } from './types.ts';
 
@@ -110,7 +110,7 @@ export class TokenSource {
         // A sleeping browser can suspend the abort timer for longer than the token's entire lifetime.
         if (since(started) >= times.tokenRequest || since(token.requested) >= token.lifetime) {
           this.#forceRefresh = true;
-          throw new PortaqorError('network', 'Token request timed out.');
+          throw new PortaqorError('network', 'Token request expired.');
         }
         if (this.#user === undefined && this.#hint && this.#hint !== token.user) {
           // Pin the account the call started under, but confirm it before sending any work.
@@ -169,18 +169,8 @@ export class TokenSource {
     const value = body.trim();
     const { header, claims } = decode(value);
     const lifetime = Number(response.headers.get('expires_in')) * 1000;
-    if (
-      response.headers.get('state') !== state ||
-      header['nonce'] !== nonce ||
-      claims['aud'] !== this.#clientId ||
-      typeof claims['sub'] !== 'string' || !claims['sub'].trim() ||
-      !Number.isFinite(lifetime) ||
-      !(lifetime > 0)
-    ) {
-      throw wrongAnswer(response.status);
-    }
-
-    return { user: claims['sub'], value, requested, lifetime };
+    if (response.headers.get('state') !== state || header['nonce'] !== nonce) throw wrongAnswer(status);
+    return this.#checked(value, claims, requested, lifetime, status);
   }
 
   /** The host owns the sign-in flow. The backend still verifies the token and authorizes every request. */
@@ -193,22 +183,24 @@ export class TokenSource {
     } catch (error) {
       this.#closed.signal.throwIfAborted();
       // Never pass through provider exception details, which may contain a token.
-      if (error instanceof PortaqorError && (error.code === 'limited' || error.code === 'unavailable' || error.code === 'network')) {
+      if (isPassing(error)) {
         throw new PortaqorError(error.code, error.code, { retryAfter: error.retryAfter, status: error.status });
       }
       throw new PortaqorError('network', 'Token provider unavailable.');
     }
     this.#closed.signal.throwIfAborted();
-    if (value === null) throw this.#lose(new PortaqorError('sign_in', 'Host session ended.', { status: 401 }));
+    if (value === null) throw this.#lose(new PortaqorError('sign_in', 'Session ended.', { status: 401 }));
     if (typeof value !== 'string') throw wrongAnswer(0);
     const { claims } = decode(value);
-    const { sub, aud, exp } = claims;
+    const { exp } = claims;
     const requested = now();
-    const lifetime = typeof exp === 'number' ? exp * 1000 - requested.wall : 0;
-    if (!Number.isFinite(lifetime) || lifetime <= 0 || aud !== this.#clientId || typeof sub !== 'string' || !sub.trim()) {
-      throw wrongAnswer(0);
-    }
-    return { user: sub, value, requested, lifetime };
+    return this.#checked(value, claims, requested, typeof exp === 'number' ? exp * 1000 - requested.wall : 0);
+  }
+
+  #checked(value: string, { aud, sub }: Record<string, unknown>, requested: Moment, lifetime: number, status = 0): Token {
+    const user = asText(sub);
+    if (aud !== this.#clientId || !user?.trim() || !(lifetime > 0 && lifetime < Infinity)) throw wrongAnswer(status);
+    return { user, value, requested, lifetime };
   }
 
   #accept(token: Token): string {
@@ -234,19 +226,14 @@ export class TokenSource {
 }
 
 function portalRefusal(body: string, status: number): PortaqorError | undefined {
-  let refusal: Record<string, unknown> = {};
-  try {
-    refusal = asRecord(JSON.parse(body));
-  } catch {
-    // Fall back to the status.
-  }
-  const { ErrorId, CorrelationId } = refusal;
+  const { ErrorId, CorrelationId } = parseRecord(body);
+  const reason = asText(ErrorId);
   // A temporary 5xx from a proxy can also be JSON. Only an explicit portal error ends the subscription.
-  if (status >= 500 && typeof ErrorId !== 'string') return undefined;
+  if (status >= 500 && reason === undefined) return undefined;
   return new PortaqorError(
     'configuration',
-    `The portal gives no token: ${typeof ErrorId === 'string' ? ErrorId : status}`,
-    { status, reference: typeof CorrelationId === 'string' ? CorrelationId : undefined },
+    `The portal gives no token: ${reason ?? status}`,
+    { status, reference: asText(CorrelationId) },
   );
 }
 

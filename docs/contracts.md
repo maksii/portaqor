@@ -2007,6 +2007,8 @@ For public visitors the random key itself distinguishes requests.
   job starts it checks that the contact is still active. Neither contacts nor visitors have to pass
   the public rule or bot check a second time.
 - On `outcome_unknown`, check the current record and original reference before deciding whether another write is safe.
+- The browser client tells for every failed call whether the work may be done, with [`error.outcome`](../src/client/README.md#errors). A write
+  is `not_done` before its first send and after a refusal, `conflict`, `limited` or `unavailable` with `Retry-After`, unless an earlier attempt lost its answer.
 - `already_done` has the members of an error: `type`, `title` (`OK`), `status`, `code` and `reference`.
 
 #### Recover a job start

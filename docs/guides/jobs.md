@@ -56,8 +56,8 @@ if (restored) showProgress(await restored.state());
 else if (pending) showWaitingForConfirmation();
 ```
 
-While confirmation is pending, keep the submit button disabled and retry the lookup with a delay.
-The [case board](../../samples/browser/case-board.js) shows how to stop retrying on unmount.
+While confirmation is pending, keep the submit button disabled. `resumeJob('close', { wait: true, signal })`
+[asks again](../../src/client/README.md#resume-a-job) until the start is confirmed or the signal ends the wait.
 An empty result does not prove that the original start failed. Check the business record before
 forgetting an unresolved start or submitting another job.
 

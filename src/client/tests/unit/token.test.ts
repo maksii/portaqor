@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { PortaqorError } from '../../src/index.ts';
 import { times } from '../../src/time.ts';
 import { ada, bram, type Answer } from '../fake-server.ts';
-import { connect, fake, input, setup, show, until, wait } from './page.ts';
+import { connect, fake, input, setup, show, signIn, until, wait } from './page.ts';
 
 setup();
 
@@ -470,5 +470,5 @@ test('a token that ran out while the browser slept cannot be used after restorat
     Date.now = () => clock() + 2 * 86_400_000;
     return { headers: { 'Content-Type': 'application/jwt', state: form.get('state')!, expires_in: '900' }, text };
   };
-  await assert.rejects(connect().resumeJob('report'), code('network'));
+  await assert.rejects(signIn(connect()), code('network'));
 });

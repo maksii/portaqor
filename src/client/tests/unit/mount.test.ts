@@ -278,3 +278,31 @@ test('async error handlers still report their own failure when a session ends', 
   await until(() => reported.length === 2);
   assert.deepEqual(reported, [end, fallback]);
 });
+
+test('a view decides which events start a read, also those of a shared state', async () => {
+  let reads = 0, own = false, changed = 0, states = 0;
+  const view = connect().mount(form, {
+    read: async () => ++reads,
+    shouldRead: change => 'name' in change ? change.name === 'draft' : !own,
+    onChanged: () => changed++,
+    onState: () => states++,
+  });
+  await until(() => reads === 1);
+  const state = (name: string) => fake.lastStream.send('state', { name, scope: scope.name, key: ada });
+  const change = () => fake.lastStream.send('changed', { scope: scope.name, key: ada });
+  state('typing');
+  await until(() => states === 1);
+  own = true;
+  change();
+  await until(() => changed === 1);
+  await wait(20);
+  assert.equal(reads, 1);
+  own = false;
+  view.refresh();
+  await until(() => reads === 2);
+  state('draft');
+  await until(() => reads === 3);
+  change();
+  await until(() => reads === 4);
+  view.close();
+});

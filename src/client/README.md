@@ -102,6 +102,9 @@ function save({ title, description }, version) {
   trigger a single follow-up read. During sustained changes, `onData` receives successive snapshots in order.
   Pass the supplied signal to your calls. A pause cancels this read while keeping the view and pending
   actions alive. The app decides how to handle unsaved edits.
+- `shouldRead(change)` decides which event starts a read. By default every `changed` does and `state` does not. A `state` has a
+  `name`, so `change => 'name' in change ? change.name === 'draft' : true` also reads after a change of the shared state `draft`.
+  To skip the event of the page's own call, return `false` only while that call runs, and call `view.refresh()` after it.
 - The server authorizes each scope. Following a dedicated form scope with `TrackPresence()` records a visit
   automatically. List subscriptions should use a separate scope. No browser heartbeat or sign-out request is needed.
 - `view.once(name, work)` shares one promise until it settles. Use a distinct name per action and result type.
@@ -152,7 +155,7 @@ and `version`. For that host, use the [editor above](#mount-a-page-or-component)
       await portaqor.run('case.update', { caseId, title: form.elements.title.value });
       message.textContent = 'Saved.';
     } catch (error) {
-      message.textContent = ['outcome_unknown', 'network', 'in_progress', 'unavailable'].includes(error.code)
+      message.textContent = error.outcome === 'unknown'
         ? 'Save unconfirmed. Check the case before trying again.'
         : `Not saved (${error.code}).`;
     } finally {
@@ -178,7 +181,8 @@ and `version`. For that host, use the [editor above](#mount-a-page-or-component)
 | `download(name, input, { signal, timeout })` | A `File` for `saveFile(file)` |
 | `startJob(type, input, { file, key, signal, timeout, remember })` | A [`Job`](#jobs) |
 | `job(id, key)` | A job that was started before. Sends nothing |
-| `resumeJob(name, onPending?)`, `forgetJob(name, job)` | [Recover a named job](#resume-a-job) or forget its handle |
+| `resumeJob(name, { wait, signal, onPending })`, `forgetJob(name, job)` | [Recover a named job](#resume-a-job) or forget its handle |
+| `rememberedJobs()` | Names of the jobs that this tab remembers. Sends nothing |
 | `jobs()` | The user's unfinished jobs and those of the last 24 hours |
 | `tabStore(name, storage?)` | [A value kept in this tab](#keep-a-draft) for the signed-in user |
 | `mount(topics, options)` | A [view](#mount-a-page-or-component) with automatic reads and teardown |
@@ -313,11 +317,22 @@ If the page reloads before the answer arrives, `resumeJob` can recover the ID wi
 start or uploading the file again. The server checks current access.
 
 Both an empty slot and a start that has yet to commit return `undefined`. The optional `onPending`
-callback runs once just before that return only if the slot still has an unresolved start.
-Keep the start button disabled and retry `resumeJob` with increasing delays, as in the
-[case board](../../samples/browser/case-board.js). Lookup is possible while the server retains
-the request key, by default one day. To abandon recovery, call `forgetJob(name)`. This leaves
-any work on the server running.
+callback runs once, only if the slot still has an unresolved start. An empty slot sends no request, not even for a token.
+Keep the start button disabled while a start is unresolved, and let the client ask again until it is confirmed:
+
+```js
+const job = await client.resumeJob('report', { wait: true, signal: view.signal, onPending: showWaiting });
+```
+
+The client waits 1 second at first and up to 30 seconds later, and longer when the server says so. It also goes on after a lost
+connection. The promise resolves with the job, or with `undefined` when the slot is empty or is forgotten meanwhile. It rejects with the
+signal's reason, at the end of the session and on a refusal. The [case board](../../samples/browser/case-board.js) asks again by itself
+instead. Lookup is possible while the server retains the request key, by default one day, so give the wait an end of your own, such
+as `AbortSignal.timeout(600_000)`. To abandon recovery, call `forgetJob(name)`. This leaves any work on the server running.
+
+`client.rememberedJobs()` returns the names of the slots and sends nothing. Use it to decide whether to show a place for progress.
+Before the first call the client does not know who is signed in, so the names can be those of an earlier user of the tab.
+`resumeJob` never gives a job to another user.
 
 On detected sign-out or a different user, the client clears the saved jobs for that session. Closing the client
 leaves the tab copy for reload. If storage is blocked, the current client continues in memory. Passing the handle
@@ -647,8 +662,8 @@ your portal.
 
 ## Errors
 
-Calls reject with a `PortaqorError` unless you abort them with your own signal. Decide by `code`, and show texts
-with `textContent`. Replace `case.close` and its input below with a write operation registered by your app.
+Calls reject with a `PortaqorError` unless you abort them with your own signal. Decide by `code`, `outcome` and `action`, and show
+texts with `textContent`. Replace `case.close` and its input below with a write operation registered by your app.
 
 ```html
 <button id="close-case">Close the case</button>
@@ -689,13 +704,22 @@ with `textContent`. Replace `case.close` and its input below with a write operat
 | `fields` | For `invalid`: messages for each input field |
 | `reason`, `details` | What your handler [named](../../docs/contracts.md#input-and-result), such as `lines_closed` and its lines. Decide by them, never by `message` |
 | `retryAfter` | Seconds to wait, if the server gave a time |
+| `outcome` | `not_done`: certainly nothing was done. `unknown`: the work may be done, for example because an answer was lost |
+| `action` | What the page can offer: `retry`, `sign_in`, `reload`, `fix_input` or `none` |
+
+- `outcome` belongs to the call, not only to the code. A token that could not be read gives `network` with `not_done`, because nothing was
+  sent. When an answer was lost and the repetition is refused, `denied` has `unknown`. Reads always have `not_done`.
+- `retry` means the same call with the same input. That is safe also when the outcome is unknown, because the client keeps the key
+  of the call for 10 minutes. With other input it is a new call.
+- `reload` means that the page should read the current state before it offers anything else.
+- A code that this version does not know has `unknown` and `none`, so a newer server cannot make a page repeat work.
 
 | Code of the client | Meaning |
 | --- | --- |
 | `network` | Portaqor or the portal could not be reached. The work may be done or not |
 | `configuration` | The portal gives no token. The message has Microsoft's error ID, the reference its correlation ID |
 | `other_user` | Somebody else has signed in. Reload the page |
-| `idle` | No input for 30 minutes, so no new token is requested. Any input ends this |
+| `idle` | No input for 30 minutes, so no new token is requested. Any input ends this, also in a frame of the same origin. Input in a frame of another origin is not visible to the page |
 | `closed` | `close()` was called |
 | `already_done` | From `download` and `startJob`: an earlier attempt did the work, but its result is not kept |
 
@@ -737,6 +761,13 @@ with `textContent`. Replace `case.close` and its input below with a write operat
 
 A script injected into your page can get a token from the portal itself. Keep the content security policy of the site and
 never write data into the page as HTML.
+
+## Use it in Node
+
+Node 24 or later runs `run`, `startJob`, `job.finished` and `follow` without stand-ins for a browser, for example in a test or a worker of your
+app. Supply a [`tokenProvider`](#sign-in-from-a-host-app) or call as a visitor without `clientId`. Without a page nobody is away: the client is
+never hidden or idle and does not talk to other tabs. `saveFile` and the [browser notifications](#browser-notifications) need a page.
+Call `client.close()` at the end, so that the program can stop.
 
 ## Develop
 

@@ -53,6 +53,11 @@ export function connect(options: Partial<ClientOptions> = {}): Client {
   return client;
 }
 
+/** Asks who is signed in and sends nothing else. */
+export async function signIn(client: Client): Promise<void> {
+  await client.tabStore('nothing', () => ({ getItem: () => null, setItem() {}, removeItem() {} })).get();
+}
+
 /** Waits until the condition holds, at most three seconds. */
 export async function until(condition: () => unknown, what = condition.toString()): Promise<void> {
   const end = performance.now() + 3000;

@@ -62,6 +62,12 @@
   unreachable Dataverse no longer makes the container unhealthy.
 - Keep `OneAtATime`, `TryWaitForAsync` and presence changes correct [during a rolling upgrade](docs/guides/upgrade.md#check-compatibility),
   while older hosts still store jobs and hold pages.
+- Decide what a page offers after a failed call with [`error.outcome` and `error.action`](src/client/README.md#errors). `not_done` is certain, also when
+  the token could not be read, and a lost answer stays `unknown` when a repetition is refused.
+- Wait for the ID of a job whose start got no answer with [`resumeJob(name, { wait: true, signal })`](src/client/README.md#resume-a-job), and list
+  the remembered names with `rememberedJobs()`. An empty name no longer asks for a token.
+- Choose which events make a mounted view read with [`shouldRead`](src/client/README.md#mount-a-page-or-component), also for shared state.
+- Use the browser client [in Node 24](src/client/README.md#use-it-in-node) without stand-ins for a page.
 
 ### Fixed
 

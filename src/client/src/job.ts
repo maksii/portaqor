@@ -1,5 +1,5 @@
 import type { Client } from './client.ts';
-import { asRecord, PortaqorError } from './errors.ts';
+import { asRecord, codeOf, invalid, PortaqorError } from './errors.ts';
 import type { CallLimits, Read, Request } from './transport.ts';
 import { encodeInput, isJobKey, readRecord } from './transport.ts';
 import type { CallOptions, FollowHandlers, JobState, JobStateName, WorkOptions } from './types.ts';
@@ -41,10 +41,10 @@ export class Job<TResult = unknown> {
   /** @internal */
   constructor(client: Client, call: JobCall, id: string, key: string | undefined, existing = false) {
     if (typeof id !== 'string' || !jobId.test(id)) {
-      throw new PortaqorError('invalid', 'Invalid job ID.');
+      throw invalid('Invalid job ID.');
     }
     if (key !== undefined && !isJobKey(key)) {
-      throw new PortaqorError('invalid', 'Invalid visitor job key.');
+      throw invalid('Invalid job key.');
     }
     this.#client = client;
     this.#call = call;
@@ -74,7 +74,7 @@ export class Job<TResult = unknown> {
     try {
       state = await this.#call({ path: `/jobs/${this.id}`, jobKey: this.key }, options, readRecord);
     } catch (error) {
-      if (!options.signal?.aborted && error instanceof PortaqorError && error.code === 'denied') this.#refused();
+      if (!options.signal?.aborted && codeOf(error) === 'denied') this.#refused();
       throw error;
     }
     if (!isJobState(state) || state.id !== this.id) {
@@ -121,7 +121,7 @@ export class Job<TResult = unknown> {
           onRefused: () => {
             end();
             this.#refused();
-            reject(new PortaqorError('denied', 'Cannot follow this job.', { status: 403 }));
+            reject(new PortaqorError('denied', 'Job refused.', { status: 403 }));
           },
           onEnd: error => {
             end();
