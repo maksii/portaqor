@@ -92,7 +92,7 @@ internal sealed partial class RegistrationsBuilder
             if (!_settings.Proxy.IsStated) _problems.Add("Portaqor:Proxy is required, because there are public operations or jobs: name the proxies in KnownNetworks or KnownProxies, or set None to true.");
         }
 
-        var messages = Collect(_registered.Messages, message => Message(message.Name, message.Type, message.Scopes, message.IsBroadcast, message.Delivery, message.Lifetime, scopes), message => message.Name, "message");
+        var messages = Collect(_registered.Messages, message => Message(message, scopes), message => message.Name, "message");
         var states = Collect(_registered.States, state => State(state, scopes), state => state.Name, "state");
         var services = Collect(_registered.OutsideServices, service => Service(service.Name, service.SignIn, service.Limits), service => service.Name, "service");
         Unregistered("Services", _settings.Services.Keys, _registered.OutsideServices.Select(service => service.Name));
@@ -235,6 +235,7 @@ internal sealed partial class RegistrationsBuilder
         if (draft.Progress == typeof(OutgoingFile)) _problems.Add($"{label}: progress data must be JSON. A file cannot be sent with a progress report.");
         JobRule($"{label}, Watch", draft.Watch, draft);
         JobRule($"{label}, Cancel", draft.Cancel, draft);
+        if (draft.LiveProgressBytes is < 0 or > 1024) _problems.Add($"{label}: LiveProgressData must be from 0 to 1024 bytes.");
         return new JobDefinition
         {
             Name = draft.Name,
@@ -268,13 +269,14 @@ internal sealed partial class RegistrationsBuilder
             Discards = DataAge(label, draft),
             OnEnded = draft.OnEnded,
             NotifiesStarter = draft.NotifiesStarter,
-            ShownOn = [.. draft.ShownOn.Select(shown => Shown(draft, parts.Sites, shown.Scope, shown.Rule, scopes)).OfType<ScopeDefinition>()],
+            LiveProgressBytes = draft.LiveProgressBytes,
+            ShownOn = [.. draft.ShownOn.Select(shown => Shown(draft, parts.Sites, shown.Scope, shown.Rule, shown.IncludeStarter, shown.ListLimit, scopes)).OfType<ScopeDefinition>()],
             SharedWith = OtherSites(label, draft.SharedWith, parts.Sites),
         };
     }
 
     /// <summary>The scope once more with the rule of the job, so that a page is asked about it as about any other scope.</summary>
-    private ScopeDefinition? Shown(CallDraft draft, FrozenSet<SiteRuntime> sites, string name, Rule rule, Dictionary<string, ScopeDefinition> scopes)
+    private ScopeDefinition? Shown(CallDraft draft, FrozenSet<SiteRuntime> sites, string name, Rule rule, bool? includeStarter, int listLimit, Dictionary<string, ScopeDefinition> scopes)
     {
         var label = $"{draft.Label}, ShownOn {name}";
         if (draft.ShownOn.Count(shown => shown.Scope == name) > 1)
@@ -290,6 +292,8 @@ internal sealed partial class RegistrationsBuilder
             return null;
         }
 
+        if (listLimit is < 1 or > 50) _problems.Add($"{label}: listLimit must be from 1 to 50.");
+        if (includeStarter is true && scope.Presence != PresenceMode.Viewers) _problems.Add($"{label}: includeStarter needs TrackPresence with contact IDs.");
         if (draft.Target is not (TargetKind.Record or TargetKind.FoundRecord)) _problems.Add($"{label}: the job is about no record. Use OnRecord.");
         else if (scope.Data.Table != draft.Table) _problems.Add($"{label}: the job is about a row of '{draft.Table}', and the scope {(scope.Data.Table is null ? "has no table" : $"about one of '{scope.Data.Table}'")}.");
         if (!sites.Any(scope.IsOn)) _problems.Add($"{label}: the scope is on none of the sites of the job.");
@@ -300,7 +304,7 @@ internal sealed partial class RegistrationsBuilder
             Data = new DataRules { Label = label, Rule = rule, Target = scope.Data.Target, Table = scope.Data.Table, Named = scope.Data.Named },
             Sites = scope.Sites,
             SharedWith = scope.SharedWith,
-            Shown = new JobShown(draft.Name, scope),
+            Shown = new JobShown(draft.Name, scope) { IncludeStarter = includeStarter, ListLimit = listLimit },
             MaxDecisionAge = draft.MaxDecisionAge ?? _settings.MaxDecisionAge,
         };
     }
@@ -694,14 +698,17 @@ internal sealed partial class RegistrationsBuilder
         };
     }
 
-    private MessageDefinition? Message(string name, Type type, string[] scopes, bool isBroadcast, LiveDelivery delivery, TimeSpan? lifetime, Dictionary<string, ScopeDefinition> known)
+    private MessageDefinition? Message(MessageDraft draft, Dictionary<string, ScopeDefinition> known)
     {
+        var (name, type, scopes, isBroadcast, delivery) = draft;
+        var lifetime = draft.Lifetime;
         var label = $"message {name}";
+        if (!draft.Replay && delivery == LiveDelivery.OneActiveTab) _problems.Add($"{label}: WithoutReplay cannot be combined with a queued notification.");
         if (!Enum.IsDefined(delivery)) _problems.Add($"{label}: delivery must be AllTabs or OneActiveTab.");
         var maximum = delivery == LiveDelivery.OneActiveTab ? _settings.Retention.Notifications : _settings.Retention.StreamEvents;
         if (lifetime < TimeSpan.FromSeconds(1) || lifetime > maximum) _problems.Add($"{label}: KeptFor must be between one second and {maximum}.");
         foreach (var scope in scopes.Where(scope => !known.ContainsKey(scope))) _problems.Add($"{label}: the scope '{scope}' is not registered, or has a problem of its own.");
-        return Output(label, type) is { } content ? new MessageDefinition(name, content, Set(scopes), isBroadcast, delivery, lifetime) : null;
+        return Output(label, type) is { } content ? new MessageDefinition(name, content, Set(scopes), isBroadcast, delivery, lifetime, draft.Replay, draft.IncludeVisitors, draft.NamedRecipientsOnly) : null;
     }
 
     private StateDefinition? State(StateDraft draft, Dictionary<string, ScopeDefinition> known)

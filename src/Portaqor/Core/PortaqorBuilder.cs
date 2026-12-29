@@ -35,7 +35,7 @@ public sealed class PortaqorBuilder
 
     internal List<CatchUpDraft> CatchUps { get; } = [];
 
-    internal List<(string Name, Type Type, string[] Scopes, bool IsBroadcast, LiveDelivery Delivery, TimeSpan? Lifetime)> Messages { get; } = [];
+    internal List<MessageDraft> Messages { get; } = [];
 
     internal List<StateDraft> States { get; } = [];
 
@@ -227,7 +227,7 @@ public sealed class PortaqorBuilder
     public PortaqorBuilder Message<TMessage>(string name, LiveDelivery delivery, params string[] scopes) where TMessage : class
     {
         ArgumentNullException.ThrowIfNull(scopes);
-        Messages.Add((name, typeof(TMessage), scopes, false, delivery, null));
+        Messages.Add(new MessageDraft(name, typeof(TMessage), scopes, false, delivery));
         return this;
     }
 
@@ -241,7 +241,37 @@ public sealed class PortaqorBuilder
     /// <summary>Registers a site-wide message. Only <see cref="LiveDelivery.AllTabs"/> includes visitor job streams.</summary>
     public PortaqorBuilder Broadcast<TMessage>(string name, LiveDelivery delivery) where TMessage : class
     {
-        Messages.Add((name, typeof(TMessage), [], true, delivery, null));
+        Messages.Add(new MessageDraft(name, typeof(TMessage), [], true, delivery) { IncludeVisitors = delivery == LiveDelivery.AllTabs });
+        return this;
+    }
+
+    /// <summary>Registers a broadcast to every signed-in contact, optionally also to visitors following their own job.</summary>
+    public PortaqorBuilder Broadcast<TMessage>(string name, bool includeVisitors) where TMessage : class
+    {
+        Messages.Add(new MessageDraft(name, typeof(TMessage), [], true, LiveDelivery.AllTabs) { IncludeVisitors = includeVisitors });
+        return this;
+    }
+
+    /// <summary>
+    /// Delivers the last message or broadcast only to active streams. Polls and reconnections cannot retrieve it.
+    /// The short-lived event still travels between instances. Use KeptFor to shorten its storage lifetime.
+    /// </summary>
+    public PortaqorBuilder WithoutReplay()
+    {
+        if (Messages.Count == 0 || !Messages[^1].Replay) throw new InvalidOperationException("Use WithoutReplay once after Message or Broadcast.");
+        Messages[^1] = Messages[^1] with { Replay = false };
+        return this;
+    }
+
+    /// <summary>
+    /// Requires a direct contact, the sender's own tabs or an audience of explicit contact IDs for the last message registration.
+    /// No role, whole-scope or broadcast delivery. Access to the scope is still checked at delivery.
+    /// </summary>
+    public PortaqorBuilder NamedRecipientsOnly()
+    {
+        if (Messages.Count == 0 || Messages[^1].IsBroadcast || Messages[^1].NamedRecipientsOnly)
+            throw new InvalidOperationException("Use NamedRecipientsOnly once after Message.");
+        Messages[^1] = Messages[^1] with { NamedRecipientsOnly = true };
         return this;
     }
 

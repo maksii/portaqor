@@ -23,14 +23,14 @@ internal sealed class ShownJobs(IDatabase database, IChangeSignal signal, Regist
 
     private const string Show = "UPDATE portaqor.job SET shown_on = $2 WHERE id = $1 AND shown_on IS NULL AND finished_at IS NULL";
 
-    /// <summary>$1 topics, $2 the records in their keys, $3 the most jobs. A job whose worker is gone does not run, whoever finds that out.</summary>
+    /// <summary>$1 topics, $2 the records in their keys, $3 the most jobs per topic. A job whose worker is gone does not run, whoever finds that out.</summary>
     private const string List = """
         SELECT t.topic, j.id, j.state, j.revision, j.percent, j.contact_id
-          FROM unnest($1::text[], $2::uuid[]) AS t (topic, record)
+          FROM unnest($1::text[], $2::uuid[], $3::int[]) AS t (topic, record, maximum)
          CROSS JOIN LATERAL (
             SELECT id, state, revision, percent, contact_id FROM portaqor.job
              WHERE record_id = t.record AND t.topic = ANY (shown_on) AND finished_at IS NULL AND (state <> 'running' OR lease_until > now())
-             ORDER BY id DESC LIMIT $3) j
+             ORDER BY id DESC LIMIT t.maximum) j
          ORDER BY t.topic, j.id
         """;
 
@@ -48,6 +48,8 @@ internal sealed class ShownJobs(IDatabase database, IChangeSignal signal, Regist
         """;
 
     private readonly bool _isUsed = registrations.Jobs.Values.Any(job => job.ShownOn.Count > 0);
+    private readonly Dictionary<(string Scope, string Job), int> _limits = registrations.Jobs.Values.SelectMany(job => job.ShownOn)
+        .Where(scope => scope.Shown!.ListLimit != Most).ToDictionary(scope => (scope.Name, scope.Shown!.Job), scope => scope.Shown!.ListLimit);
 
     // As for the missed events: after a restart every page comes back within seconds.
     private readonly SemaphoreSlim _places = new(4);
@@ -76,19 +78,21 @@ internal sealed class ShownJobs(IDatabase database, IChangeSignal signal, Regist
         {
             string[] addresses = topics as string[] ?? [.. topics];
             var records = new Guid[addresses.Length];
+            var limits = new int[addresses.Length];
             Span<Range> fields = stackalloc Range[6];
             for (var i = 0; i < addresses.Length; i++)
             {
                 var address = addresses[i].AsSpan();
                 var parts = fields[..address.Split(fields, '/')];
                 records[i] = Guid.Parse(address[parts[4]]);
+                limits[i] = _limits.Count == 0 ? Most : _limits.GetValueOrDefault((address[parts[3]].ToString(), address[parts[5]].ToString()), Most);
             }
 
             var rows = await database.QueryAsync(
                 List,
                 [
                     new NpgsqlParameter<string[]> { TypedValue = addresses }, new NpgsqlParameter<Guid[]> { TypedValue = records },
-                    DbValue.Of(Most),
+                    new NpgsqlParameter<int[]> { TypedValue = limits },
                 ],
                 reader => (Topic: reader.GetString(0), Job: new ShownJob(
                     reader.GetGuid(1), reader.GetString(2), reader.GetInt32(3), reader.IsDBNull(4) ? null : reader.GetInt16(4), reader.IsDBNull(5) ? null : reader.GetGuid(5))),

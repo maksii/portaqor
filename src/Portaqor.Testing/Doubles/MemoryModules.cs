@@ -202,12 +202,13 @@ internal sealed class MemoryLive(EngineDouble engine, CallState call) : MessageS
             MessageRoute.Self => SentTo.Self,
             MessageRoute.Audience => SentTo.Audience,
             MessageRoute.Contact => SentTo.Contact,
-            MessageRoute.Broadcast => SentTo.Everybody,
+            MessageRoute.Broadcast => message.Type.IncludeVisitors ? SentTo.Everybody : SentTo.SignedIn,
             _ => throw new InvalidOperationException(),
         };
         return SaveAsync(new SentMessage(to, message.Type.Name, Snapshot(message))
         {
             Scope = message.Scope?.Name, Key = message.Scope is null ? null : message.Key.Value, ContactId = message.ContactId, Audience = message.Audience,
+            Replay = message.Type.Replay,
         }, message.Stamp, cancellationToken);
     }
 

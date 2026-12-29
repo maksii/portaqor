@@ -945,6 +945,8 @@ Choose a target and rule as for [operations](#operations). Jobs support most ope
 | `StartableByPages()` | Pages can start it. Without this, only handlers and schedules can |
 | `Resubmittable()` | Staff can [start a fresh job](guides/jobs.md#retry-or-submit-again) for the original contact. Cannot be combined with `Public` or `AcceptsFile` |
 | `Watch(rule)`, `Cancel(rule)` | Who can see and who can cancel it. Default: `Rule.Owner()` |
+| `LiveProgressData(maxBytes)` | Limit compact JSON data in live and replayed job events to 0–1024 bytes. Zero omits it and the default is 1024. The authorized status read keeps the full report |
+| `ShownOn(scope, rule, includeStarter, listLimit)` | Override the initial list size (1–50, default 50) or hide the starter on a scope that allows contact IDs |
 | `ShownOn(scope, rule)` | Show the unfinished jobs of a record to the [followers of its scope](guides/jobs.md#show-a-running-job-to-others) who pass this rule, without input or result. Once for each scope |
 | `Input<T>(name, rule)` | An input that the job can wait for. Default rule: `Rule.Owner()` |
 | `Attempts(count)` | Attempts before it fails. Default: 5 |
@@ -1394,6 +1396,8 @@ public sealed record Editing(Guid? Contact);
 | `Scope(name).WithoutRecord(reason)` | Your own keys: 1 to 64 letters, digits, `_` or `-`. A custom rule finds the key in `ScopeKey` |
 | `OnSites`, `SharedWith` | Where the scope exists, and other sites of the environment that also get its events |
 | `Message<T>(name, scopes)` | A message for these scopes. Omit scopes to address signed-in contacts or web roles across the site. Register each name once. Several names can use the same type |
+| `WithoutReplay()` | Deliver the preceding message or broadcast to [live streams only](guides/live-updates.md#choose-who-can-receive-a-message-later). Requires `AllTabs` |
+| `NamedRecipientsOnly()` | Allow the preceding message only to explicit contacts or the sender's own pages. Works for either delivery mode |
 | `KeptFor(lifetime)` | After `Message` or `Broadcast`, set a [shorter retention](guides/live-updates.md#send-and-withdraw-a-named-message) for this name |
 | `Message<T>(name, LiveDelivery.OneActiveTab, scopes)` | A retained notification for one active tab per contact on each site. Omit scopes for a site-wide audience or a direct recipient |
 | `RequiresAlso(privileges)` | A follower also needs these rights on the row, for example Write in a scope for editors |
@@ -1404,6 +1408,7 @@ public sealed record Editing(Guid? Contact);
 | `Details<T>()` | With `TrackPresence(includeContactIds: true)`: pages may [say more about their contact](guides/presence.md#show-who-does-what), at most 1 KB, checked like an input. Always announces changes |
 | `LeaveAfter(time)` | How long a contact still counts after the last page was closed, 1 to 30 seconds, in a scope that announces changes or has conversations. Default 1.2 seconds, or 5 with `Details` or `Conversations` |
 | `Broadcast<T>(name)` | A separate public message type for all authorized streams of a site, including visitor job streams |
+| `Broadcast<T>(name, includeVisitors: false)` | Broadcast to signed-in contacts only |
 | `Broadcast<T>(name, LiveDelivery.OneActiveTab)` | A retained notification available to each signed-in contact on a site |
 | `State<T>(name, scope, expiresAfter, durable)` | Shared values that end after 1 second to 1 day. Omit both options for one day. Defaults to durable [storage](guides/personal-data.md#shared-state-and-backups) |
 | `State<T>(name, scope).EndsWithPresence()` | Also ends when the author or an addressed contact leaves the key. Requires site-local presence |
@@ -2398,7 +2403,7 @@ events](https://html.spec.whatwg.org/multipage/server-sent-events.html).
 | --- | --- | --- |
 | `ready` | `refused`, `present`, `page` | Read current state on opening. `refused` contains zero-based indexes of denied topics, jobs first, then scopes. `present: true` says that the contact [counts](guides/presence.md) in a followed scope, so keep the stream open while the tab is hidden. `page` names this page for its [details](#details-of-presence), if a followed scope takes them. `shown: true` says that [lists of shown jobs](#shown-jobs) follow |
 | `reset` | `reason`: `position` or `delayed` | Events may be missing. Read the current state |
-| `job` | `id`, `state`, `version`, `percent`, `step`, `data`, `dataOmitted`, `can` | A job has changed. `can` is there only when nobody can cancel any more. Ignore an older `version`. `data` is the last progress data. If its JSON is larger than 1 KB, the event has `dataOmitted: true` instead, and the [state of the job](#job-states) has the data. Without either there is no data |
+| `job` | `id`, `state`, `version`, `percent`, `step`, `data`, `dataOmitted`, `can` | A job has changed. `can` is there only when nobody can cancel any more. Ignore an older `version`. `data` is the last progress data. If its JSON exceeds the job's live data limit (1 KB by default), the event has `dataOmitted: true` instead, and the [state of the job](#job-states) has the data. Without either there is no data |
 | `changed` | `scope`, `key` | The row has changed. Read it |
 | `state` | `name`, `scope`, `key` | Shared state has changed. Read it |
 | `presence` | `scope`, `key` | A contact came to the key, left it or shows other details, in a scope that [announces this](guides/presence.md#keep-the-count-current). Read the count |
@@ -2435,7 +2440,7 @@ The answer also has `"present": true` when the contact can count in a followed s
 ### Shown jobs
 
 A scope with [`ShownOn`](guides/jobs.md#show-a-running-job-to-others) tells its followers about the unfinished jobs of the record.
-Soon after `ready` with `shown: true`, one `shown` event has the complete `lists`, also the empty ones. They replace everything that the page knew. Later lists
+Soon after `ready` with `shown: true`, one `shown` event has the `lists`, including empty ones, with up to `listLimit` jobs per type and record (default 50). They replace everything that the page knew. Later lists
 replace only the topics and types that they name, and each change of a job is an event of its own.
 
 ```json
@@ -2451,7 +2456,7 @@ replace only the topics and types that they name, and each change of a job is an
 
 - `state` is `queued`, `running`, `waiting` or `ended`. Remove an ended job, and ignore an older `version`. How it ended is not told.
 - `percent` is missing before the first report. `startedBy` is a contact ID, only in a scope with `TrackPresence(includeContactIds: true)` and
-  only for a job that a contact started.
+  only for a job that a contact started, unless `ShownOn` disables it with `includeStarter: false`.
 - A list has at most the 50 oldest jobs of its type.
 - A JSON answer has the same complete lists in `shown`, and no `shown` events.
 - A follower without the right to the jobs gets none and is not told so. When the right ends, the stream ends with `permission`, and the page opens the next one without them.

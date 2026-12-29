@@ -32,6 +32,10 @@ internal sealed record StoredContext(
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool ScheduleChild { get; init; }
 
+    /// <summary>Upper bound at submission. Null keeps the original event format and 1024-byte cap.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? LiveProgressBytes { get; init; }
+
     public static StoredContext Empty { get; } = new(new Dictionary<string, string>());
 
     public byte[] Write() => NullCharacters.Replace(JsonSerializer.SerializeToUtf8Bytes(this, PortaqorJson.Plain));

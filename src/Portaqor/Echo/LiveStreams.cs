@@ -272,6 +272,7 @@ internal sealed partial class LiveStreams(PortaqorSettings settings, SiteRegistr
                 mark = _state.Mark;
                 if (followers is null or { Count: 0 }) continue;
                 var interested = stored.Kind == EventKinds.Notice ? followers.Where(stream => stream.Notices) : followers;
+                if (stored.ContactsOnly) interested = interested.Where(stream => stream.Receiver.Originator.ContactId.HasValue);
                 receivers = stored.RecipientFilter switch
                 {
                     EventKinds.Audience => stored.Audience is { } audience ? [.. interested.Where(audience.Recipients.Includes)] : [],

@@ -75,7 +75,12 @@ person's job or results, or covers Dataverse, backups or telemetry.
 Keep personal text out of live messages. Send a hint and let the page request the current text with its own permissions.
 [Withdrawal and shorter retention](live-updates.md#send-and-withdraw-a-named-message) stop replay and new deliveries.
 They cannot erase previous deliveries, PostgreSQL write-ahead logs or backups. Cleanup checks for expired events
-every ten seconds.
+every ten seconds. [Live-only messages](live-updates.md#choose-who-can-receive-a-message-later) also
+use the event table to reach other instances. `WithoutReplay()` prevents retrieval by reconnecting or
+polling pages and leaves the storage lifetime unchanged. Use `LiveProgressData(0)` to keep progress
+data out of new jobs' events while retaining it on the job itself. Lower positive limits apply to the
+compact JSON sent to the browser. The stored event can hold up to one and a half times that many
+bytes because PostgreSQL adds spaces.
 
 After `Retention:Notifications` or a shorter `KeptFor` elapses, claims and acknowledgements stop immediately.
 Cleanup runs in batches every minute and deletes expired notifications with their receipts.

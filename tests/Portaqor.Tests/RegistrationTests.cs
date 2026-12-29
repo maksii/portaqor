@@ -892,6 +892,21 @@ public sealed class RegistrationTests
     }
 
     [Fact]
+    public void Replay_and_visitor_access_belong_to_individual_messages()
+    {
+        var messages = TestModel.Valid(p => p.Message<Approval>("default").Message<Approval>("online").WithoutReplay().KeptFor(TimeSpan.FromSeconds(4))
+            .Broadcast<Approval>("members", includeVisitors: false).Broadcast<Approval>("public")).Messages;
+        Assert.True(messages["default"].Replay);
+        Assert.False(messages["online"].Replay);
+        Assert.False(messages["members"].IncludeVisitors);
+        Assert.True(messages["public"].IncludeVisitors);
+        Assert.Throws<InvalidOperationException>(() => TestModel.Create(p => p.WithoutReplay()));
+        Assert.Throws<InvalidOperationException>(() => TestModel.Create(p => p.Broadcast<Approval>("bad").NamedRecipientsOnly()));
+        Assert.Throws<InvalidOperationException>(() => TestModel.Create(p => p.Message<Approval>("bad").WithoutReplay().WithoutReplay()));
+        Assert.Contains("WithoutReplay", TestModel.OneProblem(p => p.Message<Approval>("bad", LiveDelivery.OneActiveTab).WithoutReplay()), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Messages_and_states_need_their_scopes()
     {
         Assert.Contains("'case' is not registered", TestModel.OneProblem(p => p.Message<Approval>("m", "case")), StringComparison.Ordinal);
@@ -942,6 +957,12 @@ public sealed class RegistrationTests
             Job(p, job => job.ShownOn("case", Rule.Roles("Editor")));
         }, null, ("Portaqor:Disabled:0", "export")).Scopes["case"].ShownJobs);
 
+        foreach (var limit in new[] { 0, 51 })
+            Assert.Contains("listLimit", Problem(job => job.ShownOn("case", Rule.Baseline(), listLimit: limit)), StringComparison.Ordinal);
+        Assert.Contains("includeStarter", Problem(job => job.ShownOn("case", Rule.Baseline(), includeStarter: true)), StringComparison.Ordinal);
+        foreach (var limit in new[] { -1, 1025 })
+            Assert.Contains("LiveProgressData", Problem(job => job.LiveProgressData(limit)), StringComparison.Ordinal);
+        Assert.Contains("twice", Problem(job => job.LiveProgressData(0).LiveProgressData(1)), StringComparison.Ordinal);
         Assert.Contains("no such scope", Problem(job => job.ShownOn("other", Rule.Baseline())), StringComparison.Ordinal);
         Assert.Contains("called twice", Problem(job => job.ShownOn("case", Rule.Baseline()).ShownOn("case", Rule.SignedIn())), StringComparison.Ordinal);
         Assert.Contains("about a row of 'smp_case', and the scope about one of 'smp_order'", Problem(job => job.ShownOn("order", Rule.Baseline())), StringComparison.Ordinal);

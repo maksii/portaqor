@@ -589,10 +589,27 @@ public sealed class JobBuilder<TContext, TInput, TResult> : CallBuilder<JobBuild
     /// Which followers see these jobs. It is checked on the row with Read, in addition to the rule of the scope, and again while a page is open.
     /// <see cref="Rule.Owner"/> does not fit, because contacts follow their own jobs by ID.
     /// </param>
-    public JobBuilder<TContext, TInput, TResult> ShownOn(string scope, Rule rule)
+    public JobBuilder<TContext, TInput, TResult> ShownOn(string scope, Rule rule) => ShownOn(scope, rule, null);
+
+    /// <summary>Shows this job type to authorized followers of a record and controls the initial list and starter identity.</summary>
+    /// <param name="scope">The record scope.</param>
+    /// <param name="rule">Additional permission required on the row.</param>
+    /// <param name="includeStarter">Defaults to the scope's presence setting. True requires TrackPresence with contact IDs.</param>
+    /// <param name="listLimit">Number of latest unfinished jobs in each snapshot, from 1 to 50. Live changes still cover all jobs.</param>
+    public JobBuilder<TContext, TInput, TResult> ShownOn(string scope, Rule rule, bool? includeStarter = null, int listLimit = 50)
     {
         ArgumentNullException.ThrowIfNull(scope);
-        Draft.ShownOn.Add((scope, Draft.Owner.Use(rule)));
+        Draft.ShownOn.Add((scope, Draft.Owner.Use(rule), includeStarter, listLimit));
+        return this;
+    }
+
+    /// <summary>
+    /// Limits the compact JSON progress data in live events and replay, from zero (none) to 1024 bytes (default).
+    /// The job's authorized status read still includes the full report.
+    /// </summary>
+    public JobBuilder<TContext, TInput, TResult> LiveProgressData(int maxBytes)
+    {
+        Draft.Once(nameof(LiveProgressData)).LiveProgressBytes = maxBytes;
         return this;
     }
 

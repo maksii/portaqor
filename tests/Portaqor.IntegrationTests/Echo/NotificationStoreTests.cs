@@ -49,7 +49,7 @@ public sealed class NotificationStoreTests(PostgresFixture postgres)
             """);
         var plan = (string)(await test.ScalarAsync("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + NotificationStore.Claim,
             Parameters.Text("main"), Parameters.Text("customers"), Parameters.Id(Guid.NewGuid()), Parameters.Texts([]),
-            Parameters.Texts(["review"]), Parameters.Texts([""]), Parameters.Texts([""]), Parameters.Time(TimeSpan.FromDays(1))))!;
+            Parameters.Texts(["review"]), Parameters.Texts([""]), Parameters.Texts([""]), Parameters.Time(TimeSpan.FromDays(1)), Parameters.Texts([])))!;
 
         using var document = JsonDocument.Parse(plan);
         var root = document.RootElement[0].GetProperty("Plan");
@@ -129,7 +129,7 @@ public sealed class NotificationStoreTests(PostgresFixture postgres)
             """);
         var plan = (string)(await test.ScalarAsync("EXPLAIN (FORMAT JSON) " + NotificationStore.Claim,
             Parameters.Text("main"), Parameters.Text("customers"), Parameters.Id(Guid.NewGuid()), Parameters.Texts([]),
-            Parameters.Texts(["review"]), Parameters.Texts(["case"]), Parameters.Texts(["9999"]), Parameters.Time(TimeSpan.FromDays(1))))!;
+            Parameters.Texts(["review"]), Parameters.Texts(["case"]), Parameters.Texts(["9999"]), Parameters.Time(TimeSpan.FromDays(1)), Parameters.Texts([])))!;
 
         using var document = JsonDocument.Parse(plan);
         Assert.True(Nodes(document.RootElement[0].GetProperty("Plan")).Any(node =>

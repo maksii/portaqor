@@ -208,7 +208,14 @@ Workers can run your handler more than once. After a restart, retry or wait, exe
   `step.IdempotencyKey` to other systems, or use a unique key on the row.
 - Pass the cancellation token to each call so a running job can stop when asked.
 - Report progress with `context.ReportAsync`. Up to 1,024 bytes of compact UTF-8 JSON reach pages following the job with the live update.
-  With more, `state.dataOmitted` is `true` and the page reads the data with `job.state()`.
+  Set a smaller per-job limit with `.LiveProgressData(maxBytes: 256)`. Above the limit, `state.dataOmitted`
+  is `true` and the page can read the data with `job.state()`. Use `.LiveProgressData(0)` to keep data out
+  of new jobs' events entirely. Percent, step text and state remain visible. Anyone allowed to watch the job
+  can still read the full report on demand. Keep sensitive information out of the step text.
+  The setting at submission caps later live and replayed reports. A stricter current setting also applies on
+  output. A host with a custom limit omits data from older events that do not identify their job type.
+  Upgrade all workers and readers together. Jobs submitted before the change can still store event data
+  under their original limit until they finish and their events expire.
 - Throw `PermanentJobException` when another attempt cannot help. The page sees its message. Set `Reason` and `Details` when the
   page must decide something, such as going on without two closed lines. Name failed items with `Key` of `ItemFailure`.
 - Throw `PortaqorException.InvalidField` or `InvalidFields` when a field of the input is wrong. The job ends, and the page
@@ -382,12 +389,19 @@ client.mount({ scopes: [{ name: 'order', key: orderId }] }, {
 ```
 
 `onShownJobs` gets the updated list when jobs start, report progress or end. When the page opens, reconnects or polls,
-the server lists the most recent 50 unfinished jobs per type and record. A queued job is visible before a worker picks it up.
+the server lists the most recent 50 unfinished jobs per type and record by default. A queued job is visible before a worker picks it up.
 If the stream repeats a start already present in the list, the browser client keeps a single entry.
+
+Use `.ShownOn("order", Rule.Roles("Editor"), includeStarter: false, listLimit: 5)` to hide the starter
+for this job on this scope and show the five newest jobs in each snapshot. Choose 1 to 50.
+Live changes still cover every authorized job. The list can grow between snapshots.
+Changing starter visibility changes the subscription address, so jobs queued under the old setting
+can disappear from this view. The page can still follow an authorized job by ID.
 
 - Followers see the job's ID, type, percentage and state (`queued`, `running` or `waiting`), never its input, result, step text, messages or
   progress data. A job that has ended is gone from the list, and the list does not say how it ended.
-- `startedBy` is the ID of the contact who started it, only if the scope has `includeContactIds: true`. Jobs of systems, schedules and
+- `startedBy` is the ID of the contact who started it. It defaults to the scope's `includeContactIds` setting.
+  Explicit `includeStarter: true` requires `TrackPresence(includeContactIds: true)`. Jobs of systems, schedules and
   visitors have none. Portaqor knows no names, so read the name in an operation that checks what this caller may see.
 - The rule of the scope and this rule must both allow the follower. Portaqor asks both again while the page is open, and shared sites ask their own.
 - The job and the scope must be about the same table, which the host checks at the start. How the job was started does not matter: by a page, a handler, a

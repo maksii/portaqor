@@ -302,7 +302,7 @@ internal static class EngineSql
               FROM lost
              WHERE t.id = lost.id
          RETURNING t.id, environment, site, job_type, originator_kind, contact_id, originator_name, record_table, record_id, reference,
-                   state, percent, step, progress, cancel_requested_at, cancel_closed_at, revision, attempt, worker_id
+                   state, percent, step, progress, context, cancel_requested_at, cancel_closed_at, revision, attempt, worker_id
         ), line AS (
             INSERT INTO portaqor.job_timeline (job_id, kind, attempt, detail)
             SELECT id, 'worker_lost', attempt, jsonb_build_object('worker', worker_id, 'next', state) FROM j
@@ -331,7 +331,7 @@ internal static class EngineSql
                SET state = 'queued', wait_name = NULL, wait_deadline = NULL, wait_continue = NULL, wait_continue_at = NULL, revision = revision + 1
               FROM late
              WHERE t.id = late.id
-         RETURNING t.id, environment, site, contact_id, state, percent, step, progress, cancel_requested_at, cancel_closed_at, revision, attempt, waited, wait
+         RETURNING t.id, environment, site, job_type, contact_id, state, percent, step, progress, context, cancel_requested_at, cancel_closed_at, revision, attempt, waited, wait
         ), nobody AS (
             INSERT INTO portaqor.job_input (job_id, name, value, originator_kind, used_by) SELECT id, waited, 'null', 'deadline', wait FROM j
                 ON CONFLICT DO NOTHING
@@ -357,7 +357,7 @@ internal static class EngineSql
               FROM late
              WHERE t.id = late.id
          RETURNING t.id, environment, site, job_type, originator_kind, contact_id, originator_name, record_table, record_id, reference,
-                   state, percent, step, progress, cancel_requested_at, cancel_closed_at, revision, attempt
+                   state, percent, step, progress, context, cancel_requested_at, cancel_closed_at, revision, attempt
         ), line AS (
             INSERT INTO portaqor.job_timeline (job_id, kind, attempt, detail)
             SELECT id, 'failed', attempt, jsonb_build_object('reason', 'input_deadline') FROM j

@@ -138,11 +138,15 @@ public sealed class RealRulesTests(PostgresFixture postgres)
         await visitor.UntilAsync("ready");
         await other.UntilAsync("end");
         var system = EchoWorld.Call(product, new Originator(OriginatorKind.System, Name: "erp"), "customers");
+        await system.Live.BroadcastAsync("members", new Order("internal"), Token);
         await system.Live.BroadcastAsync(new Maintenance(20), Token);
         await visitor.UntilAsync("message");
-        await allowed.UntilAsync("message");
+        await allowed.UntilAsync(() => allowed.Events.Count(e => e.Event == "message") == 2, "both broadcasts");
+        Assert.Contains("internal", allowed.Raw, StringComparison.Ordinal);
+        Assert.DoesNotContain("internal", visitor.Raw, StringComparison.Ordinal);
+        Assert.Single(visitor.Events, item => item.Event == "message");
         foreach (var page in new[] { allowed, visitor })
-            Assert.Equal("""message {"type":"maintenance","data":{"minutes": 20}}""", Assert.Single(page.Events, item => item.Event == "message").ToString());
+            Assert.Equal("""message {"type":"maintenance","data":{"minutes": 20}}""", Assert.Single(page.Events, item => item.Event == "message" && item.Text("type") == "maintenance").ToString());
         Assert.DoesNotContain(other.Events, item => item.Event == "message");
         _continue.SetResult();
     }
@@ -241,6 +245,54 @@ public sealed class RealRulesTests(PostgresFixture postgres)
         Assert.DoesNotContain(ben.Events, received => received.Event == "job");
         Assert.DoesNotContain(stranger.Events, received => received.Event == "job");
     }
+
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(23, false)]
+    [InlineData(24, true)]
+    public async Task Jobs_can_reduce_or_turn_off_progress_data_without_losing_status(int bytes, bool included)
+    {
+        _liveBytes = bytes;
+        await using var product = await StartAsync(TimeProvider.System);
+        var id = await StartJobAsync(product, _ada, null, "", "facts");
+        await using var ada = await PageStream.OpenAsync(product.Client(_ada), "customers", new { jobs = new[] { id } });
+        await ada.UntilAsync("ready");
+        _next.Writer.TryWrite(true);
+        await ada.UntilAsync(() => ada.Events.Any(received => IsAt(received, "small")), "first report");
+        var small = JsonElement.Parse(ada.Events.First(received => IsAt(received, "small")).Data);
+        Assert.Equal(included, small.TryGetProperty("data", out _));
+        Assert.Equal(!included, small.TryGetProperty("dataOmitted", out _));
+        Assert.Equal("Zoë", (await ReadJobAsync(product, id)).GetProperty("data").GetProperty("name").GetString());
+        if (bytes == 0)
+        {
+            await using var connection = await product.Services.GetRequiredService<global::Portaqor.Storage.IDatabase>().OpenAsync(Token);
+            await using var command = new Npgsql.NpgsqlCommand("SELECT count(*) FROM portaqor.event WHERE kind = 'job' AND payload::text LIKE '%Zoë%'", connection);
+            Assert.Equal(0L, await command.ExecuteScalarAsync(Token));
+        }
+
+        for (var i = 0; i < 8; i++) _next.Writer.TryWrite(true);
+        await ada.UntilAsync(() => ada.Events[^1].Text("state") == "succeeded", "completed");
+        if (bytes == 0) Assert.DoesNotContain("\"data\"", ada.Raw, StringComparison.Ordinal);
+
+        // One host now permits everything, or tightens what another host originally permitted.
+        _liveBytes = included ? 0 : 1024;
+        await using var changed = await product.StartAnotherAsync();
+        await EchoWorld.IsReadingAsync(changed);
+        using var client = changed.Client(_ada);
+        using var poll = new HttpRequestMessage(HttpMethod.Post, "/v1/customers/events")
+        {
+            Content = JsonContent.Create(new { jobs = new[] { id }, after = ada.Events[0].Id }),
+        };
+        poll.Headers.Accept.ParseAdd("application/json");
+        using var response = await client.SendAsync(poll, Token);
+        response.EnsureSuccessStatusCode();
+        var events = JsonElement.Parse(await response.Content.ReadAsStringAsync(Token)).GetProperty("events");
+        var first = events.EnumerateArray().Select(e => e.GetProperty("data")).First(e => e.TryGetProperty("step", out var step) && step.GetString() == "small");
+        Assert.True(first.GetProperty("dataOmitted").GetBoolean());
+        Assert.False(first.TryGetProperty("data", out _));
+    }
+
+    private int _liveBytes = 1024;
 
     [Fact]
     public async Task Small_progress_data_comes_with_the_event_and_more_is_only_mentioned()
@@ -346,6 +398,7 @@ public sealed class RealRulesTests(PostgresFixture postgres)
         p.Message<Visit>("visit", LiveDelivery.OneActiveTab, "case");
         p.Message<Greeting>("greeting");
         p.Broadcast<Maintenance>("maintenance");
+        p.Broadcast<Order>("members", includeVisitors: false);
         RegisterFacts(p);
         p.Job<Order, Order>("order").WithoutRecord("Invented for tests.").Allow(Rule.Custom<Everybody>()).StartableByPages().Public(new PublicLimits(10, 100, 1000, 1000), input => input.Text)
             .Handle(async (context, input, cancellationToken) =>
@@ -358,7 +411,7 @@ public sealed class RealRulesTests(PostgresFixture postgres)
     }
 
     private void RegisterFacts(PortaqorBuilder p) =>
-        p.Job<Order, Order>("facts").WithoutRecord("Invented for tests.").Allow(Rule.SignedIn()).StartableByPages().Handle(async (context, input, cancellationToken) =>
+        p.Job<Order, Order>("facts").WithoutRecord("Invented for tests.").Allow(Rule.SignedIn()).StartableByPages().LiveProgressData(_liveBytes).Handle(async (context, input, cancellationToken) =>
         {
             (string Step, object? Data)[] reports =
             [

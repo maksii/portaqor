@@ -142,7 +142,9 @@ internal sealed class CallDraft(PortaqorBuilder owner, DraftKind kind, string na
     public EndHandler? OnEnded { get; set; }
 
     /// <summary>From <c>ShownOn</c>.</summary>
-    public List<(string Scope, Rule Rule)> ShownOn { get; } = [];
+    public List<(string Scope, Rule Rule, bool? IncludeStarter, int ListLimit)> ShownOn { get; } = [];
+
+    public int LiveProgressBytes { get; set; } = 1024;
 
     /// <summary>From <c>NotifyStarter</c>.</summary>
     public bool NotifiesStarter { get; set; }
@@ -297,4 +299,15 @@ internal sealed class CatchUpDraft(PortaqorBuilder owner, string name, string ta
 internal sealed record StateDraft(string Name, Type Type, string? Scope, TimeSpan ExpiresAfter, bool Durable)
 {
     public bool EndsWithPresence { get; set; }
+}
+
+internal sealed record MessageDraft(string Name, Type Type, string[] Scopes, bool IsBroadcast, LiveDelivery Delivery)
+{
+    public TimeSpan? Lifetime { get; init; }
+
+    public bool Replay { get; init; } = true;
+
+    public bool IncludeVisitors { get; init; }
+
+    public bool NamedRecipientsOnly { get; init; }
 }

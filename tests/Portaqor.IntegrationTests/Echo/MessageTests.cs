@@ -30,6 +30,129 @@ public sealed class MessageTests(PostgresFixture postgres)
     }
 
     [Fact]
+    public async Task Online_only_routes_cross_hosts_but_never_fill_a_poll_or_replay()
+    {
+        await using var world = await EchoWorld.StartAsync(postgres, register: p =>
+        {
+            Register(p);
+            p.Message<Hint>("online", "topic").WithoutReplay().KeptFor(TimeSpan.FromMinutes(1));
+            p.Message<Hint>("direct").WithoutReplay();
+            p.Broadcast<Hint>("announce").WithoutReplay();
+        });
+        var second = await world.AddInstanceAsync();
+        await using var stream = await world.OpenAsync(_other, _topics, on: second);
+        await stream.UntilAsync("ready");
+        var before = stream.Position;
+        var live = world.Call(_sender).Live;
+        var hint = new Hint("gone");
+        await live.SendAsync("online", "topic", "a", hint, Token);
+        await live.SendToOthersAsync("online", "topic", "a", hint, Token);
+        await live.SendToSelfAsync("online", "topic", "a", hint, Token);
+        await live.SendAsync("online", "topic", "a", new LiveAudience(contacts: [_other]), hint, Token);
+        await live.SendToContactAsync("direct", _other, hint, Token);
+        await live.BroadcastAsync("announce", hint, Token);
+        await live.SendAsync("long", "topic", "a", new Hint("kept"), Token);
+        await world.ChangeAsync("a");
+        await stream.UntilAsync("changed");
+        Assert.Equal(["online", "online", "online", "direct", "announce", "long"], stream.Events.Where(e => e.Event == "message").Select(e => e.Text("type")));
+        await VerifyReplayAsync(world, second, before);
+        await world.First.Services.GetRequiredService<ContactData>().EraseAsync(
+            global::Portaqor.Vestige.AuditEntry.ForCommand("main", null, "contact.erase"), _other, _ => { }, Token);
+        Assert.Equal(0L, await world.ScalarAsync("SELECT count(*) FROM portaqor.event WHERE subject = 'direct' OR payload ? 'contacts'"));
+    }
+
+    [Fact]
+    public async Task Replay_honors_both_the_original_and_the_current_policy()
+    {
+        var original = true;
+        await using var world = await EchoWorld.StartAsync(postgres, register: p =>
+        {
+            Register(p);
+            p.Message<Hint>("was", "topic");
+            if (original) p.WithoutReplay();
+            p.Message<Hint>("now", "topic");
+            if (!original) p.WithoutReplay();
+        });
+        await using var stream = await world.OpenAsync(_other, _topics);
+        await stream.UntilAsync("ready");
+        var before = stream.Position;
+        var live = world.Call(_sender).Live;
+        foreach (var name in new[] { "was", "now" }) await live.SendAsync(name, "topic", "a", new Hint("gone"), Token);
+        await live.SendAsync("long", "topic", "a", new Hint("kept"), Token);
+        await world.ChangeAsync("a");
+        await stream.UntilAsync("changed");
+        original = false;
+        await VerifyReplayAsync(world, await world.AddInstanceAsync(), before);
+    }
+
+    [Fact]
+    public async Task A_newer_contact_only_broadcast_never_goes_to_an_older_instances_visitor_topic()
+    {
+        var visitors = true;
+        await using var world = await EchoWorld.StartAsync(postgres, register: p => p.Broadcast<Hint>("company", includeVisitors: visitors));
+        var first = world.First.Services.GetRequiredService<EventStore>();
+        var before = world.First.Services.GetRequiredService<LiveStreams>().State!.Position;
+        await world.System().Live.BroadcastAsync("company", new Hint("earlier"), Token);
+        visitors = false;
+        var second = await world.AddInstanceAsync();
+        var current = second.Services.GetRequiredService<EventStore>();
+        var sender = world.Call(_sender, second);
+        await sender.Live.BroadcastAsync("company", new Hint("later"), Token);
+        await Eventually.TrueAsync(async () => (await current.ReadAsync(before, Token)).Events.Count(e => e.Subject == "company") == 2);
+        var read = (await current.ReadAsync(before, Token)).Events;
+        var last = read[^1].Position;
+        var topic = Topics.Broadcast(sender.Site);
+        Assert.All(read.Where(e => e.Subject == "company"), e => Assert.True(e.ContactsOnly));
+        Assert.Empty((await current.ReadMissedAsync([topic], [], before, last, null, [], false, Token))!);
+        var old = Assert.Single((await first.ReadMissedAsync([topic], [], before, last, null, [], false, Token))!);
+        Assert.Contains("earlier", Encoding.UTF8.GetString(old.Payload!), StringComparison.Ordinal);
+        Assert.Equal(2, (await current.ReadMissedAsync([topic, Topics.Audience(sender.Site)], [], before, last, _other, [], false, Token))!.Count);
+    }
+
+    [Fact]
+    public async Task Named_recipients_exclude_later_role_members_from_current_and_older_deliveries()
+    {
+        var strict = false;
+        await using var world = await EchoWorld.StartAsync(postgres, register: p =>
+        {
+            foreach (var delivery in new[] { LiveDelivery.AllTabs, LiveDelivery.OneActiveTab })
+            {
+                p.Message<Hint>(delivery == LiveDelivery.AllTabs ? "current" : "queued", delivery, "topic");
+                if (strict) p.NamedRecipientsOnly();
+            }
+        });
+        var before = world.First.Services.GetRequiredService<LiveStreams>().State!.Position;
+        var hint = new Hint("private");
+        var live = world.Call(_sender).Live;
+        await live.SendAsync("queued", "topic", "a", hint, Token);
+        await live.SendAsync("current", "topic", "a", hint, Token);
+        strict = true;
+        var second = await world.AddInstanceAsync();
+        var sender = world.Call(_sender, second);
+        var audience = new LiveAudience(contacts: [_other]);
+        foreach (var name in new[] { "current", "queued" })
+        {
+            await Assert.ThrowsAsync<InvalidOperationException>(() => sender.Live.SendAsync(name, "topic", "a", hint, Token));
+            await Assert.ThrowsAsync<InvalidOperationException>(() => sender.Live.SendToOthersAsync(name, "topic", "a", hint, Token));
+            var roles = new LiveAudience(roles: ["Members"], contacts: [_other]);
+            await Assert.ThrowsAsync<InvalidOperationException>(() => sender.Live.SendAsync(name, "topic", "a", roles, hint, Token));
+            await sender.Live.SendAsync(name, "topic", "a", audience, hint, Token);
+        }
+
+        var store = second.Services.GetRequiredService<NotificationStore>();
+        Assert.Single(await store.ClaimAsync(sender.Site, _other, [], [new NoticeFilter("queued", "topic", "a")], Token));
+        Assert.Empty(await store.ClaimAsync(sender.Site, Guid.NewGuid(), ["Members"], [new NoticeFilter("queued", "topic", "a")], Token));
+        var events = second.Services.GetRequiredService<EventStore>();
+        await Eventually.TrueAsync(async () => (await events.ReadAsync(before, Token)).Events.Any(item => item.Subject == "current"));
+        var current = (await events.ReadAsync(before, Token)).Events;
+        Assert.Single(current, e => e.Subject == "current");
+        string[] topics = [Topics.Scope(sender.Site, false, "topic", "a"), Topics.Audience(sender.Site, "topic", "a")];
+        var replay = await events.ReadMissedAsync(topics, [], before, current[^1].Position, _other, [], false, Token);
+        Assert.NotNull(replay);
+        Assert.Single(replay, e => e.Subject == "current");
+    }
+
+    [Fact]
     public async Task Names_select_the_contract_and_route_and_cannot_bypass_authorization()
     {
         await using var world = await EchoWorld.StartAsync(postgres, register: Register);
@@ -121,7 +244,7 @@ public sealed class MessageTests(PostgresFixture postgres)
         await using var world = await EchoWorld.StartAsync(postgres, register: Register);
         var second = await world.AddInstanceAsync();
         var database = new CountOpens(second.Services.GetRequiredService<IDatabase>());
-        using var store = new EventStore(database);
+        using var store = new EventStore(database, second.Services.GetRequiredService<global::Portaqor.Definitions.Registrations>());
         var streams = second.Services.GetRequiredService<LiveStreams>();
         var before = streams.State!;
         var sender = world.Call(_sender);
