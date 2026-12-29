@@ -1,14 +1,22 @@
 import { readFileSync } from 'node:fs';
 import { caseId } from '../../samples/environment/mirage/model.mjs';
 import { rows, unique } from './data.mjs';
-import { backend, compose, expect, openCase, test } from './pw.mjs';
+import { compose, composeProxy, expect, openCase, test } from './pw.mjs';
 
 // Send the connector request from outside the browser. Only the test process knows the key.
 const connector = JSON.parse(readFileSync(new URL('../../deploy/power-automate/portaqor.swagger.json', import.meta.url)));
 const [route, operation] = Object.entries(connector.paths).find(([, path]) => path.post.operationId === 'SendEvent');
-const url = new URL(route.replace('{caller}', 'flow').replace('{event}', 'case.note'), backend);
-const keyHeader = connector.securityDefinitions.api_key.name;
-const eventHeader = operation.post.parameters.find((parameter) => parameter.in === 'header').name;
+// Check the published contract against the requests. Never let a document choose a destination or credential header.
+const keyHeader = 'x-api-key';
+const eventHeader = 'x-event-id';
+const contentType = 'application/json';
+
+test.beforeAll(() => {
+  expect(route).toBe('/v1/hooks/{caller}/{event}');
+  expect(connector.securityDefinitions.api_key).toMatchObject({ in: 'header', name: keyHeader });
+  expect(operation.post.parameters.find(parameter => parameter.in === 'header')?.name).toBe(eventHeader);
+  expect(connector.consumes[0]).toBe(contentType);
+});
 
 test('a connector job sends the Order Desk notice only to its role', async ({ open }) => {
   const ada = await open('ada', '/orders');
@@ -24,10 +32,10 @@ test('a connector job sends the Order Desk notice only to its role', async ({ op
     });
   }
 
-  const orderUrl = new URL(route.replace('{caller}', 'orderflow').replace('{event}', 'order.changed'), backend);
+  const orderUrl = new URL('/v1/hooks/orderflow/order.changed', composeProxy());
   const body = JSON.stringify({ number: 'SO-1001', eventId: unique(), roles: ['Order Approver'] });
   const send = key => fetch(orderUrl, {
-    method: 'POST', redirect: 'error', body, headers: { 'content-type': connector.consumes[0], [keyHeader]: key },
+    method: 'POST', redirect: 'error', body, headers: { 'content-type': contentType, [keyHeader]: key },
   });
   expect((await send(process.env.PQ_FLOW_KEY)).status).toBe(401);
   const answer = await send(process.env.PQ_ORDER_KEY);
@@ -46,11 +54,12 @@ test('a Power Automate event reaches the open case once after a retry @every-bro
   await expect(first.locator('#comments li').first()).toBeVisible();
   await expect(other.locator('#comments li').first()).toBeVisible();
 
+  const url = new URL('/v1/hooks/flow/case.note', composeProxy());
   const text = `From a flow ${unique()}`;
   const eventId = `flow-${unique()}`;
   const send = (headers) => fetch(url, {
     method: 'POST', redirect: 'error',
-    headers: { 'content-type': connector.consumes[0], ...headers },
+    headers: { 'content-type': contentType, ...headers },
     body: JSON.stringify({ caseId: caseId(1), text }),
   });
   const credentials = { [keyHeader]: process.env.PQ_FLOW_KEY };

@@ -164,7 +164,7 @@ test('files are saved by the browser, never shown, and deleted by their owner on
   await expect(viewer.locator('#files li').filter({ hasText: 'answer.txt' })).toBeVisible();
   const id = unique();
   const otherCopy = viewer.locator('#files li').filter({ hasText: id });
-  const name = `quote " and é ${id}.txt`;
+  const name = `quotes "a" and é ${id}.txt`;
   const content = `<script>window.parent.document.title = 'ran'</script> ${id}`;
   await dialog.getByLabel('File', { exact: true }).setInputFiles({ name, mimeType: 'text/html', buffer: Buffer.from(content) });
   await dialog.getByRole('button', { name: 'Upload' }).click();
@@ -191,9 +191,9 @@ test('files are saved by the browser, never shown, and deleted by their owner on
   await expect(dialog.locator('#files li').filter({ hasText: 'answer.txt' }).getByRole('button')).toHaveCount(1);
   const own = dialog.locator('#files li').filter({ hasText: id });
   const remove = own.getByRole('button', { name: /^Delete/ });
-  // A multipart upload can store the quote as %22. Confirm exactly the name shown to the visitor.
+  // A multipart upload can store each quote as %22. Confirm exactly the name shown to the visitor.
   const displayed = await own.getByRole('button').first().textContent();
-  expect(displayed.replace('%22', '"')).toBe(name);
+  expect([name, name.replaceAll('"', '%22')]).toContain(displayed);
   let confirmation;
   page.once('dialog', async (prompt) => {
     confirmation = prompt.message();
