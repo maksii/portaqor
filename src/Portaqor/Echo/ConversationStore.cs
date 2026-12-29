@@ -227,7 +227,7 @@ internal sealed partial class ConversationStore(NpgsqlConnection connection, Sit
 
         // A first read is a join even in a private group when an invitation alone does not count.
         if (id is { } current && (opened || marked || sent || !participants.Contains(group.Me)))
-            await SaveAsync(current, group, history, sent, token);
+            await SaveAsync(current, group, history, participants, sent, token);
 
         // Return the same projection as a poll, rechecking leases before committing the change.
         return await TryReadAsync(token, id) ?? throw new PortaqorException(ErrorCode.Conflict, "The conversation has ended.");
@@ -288,7 +288,7 @@ internal sealed partial class ConversationStore(NpgsqlConnection connection, Sit
             throw new PortaqorException(ErrorCode.Conflict, "Wait for more participants.") { Reason = "too_few_participants" };
     }
 
-    private async Task SaveAsync(Guid id, Group group, History history, bool sent, CancellationToken token)
+    private async Task SaveAsync(Guid id, Group group, History history, Guid[] previous, bool sent, CancellationToken token)
     {
         var viewers = group.Viewers;
         if (history.Joined is { } joined)
@@ -298,21 +298,39 @@ internal sealed partial class ConversationStore(NpgsqlConnection connection, Sit
         Guid[] members = group.Selected;
         if (history.Joined is { } visits) members = [.. visits.Keys];
         else if (members.Length == 0) members = [.. viewers.Keys];
+        await using var save = SaveRoom(id, group, history, previous, members, sent);
+        await save.ExecuteNonQueryAsync(token);
+    }
+
+    private NpgsqlCommand SaveRoom(Guid id, Group group, History history, Guid[] previous, Guid[] members, bool sent)
+    {
+        var content = new NpgsqlParameter<byte[]> { TypedValue = JsonSerializer.SerializeToUtf8Bytes(history, PortaqorJson.Plain) };
+        var idle = Parameters.Time(options.IdleAtMost ?? definition.Idle);
+        var extend = new NpgsqlParameter<bool> { TypedValue = sent };
+        var minimum = Parameters.Number(history.Last == 0 ? 1 : options.MinParticipants);
+        // FindAsync holds the room lock. A send or mark without a membership change needs
+        // neither the contact union for erasure nor a uniqueness check for every visit.
+        if (previous.AsSpan().SequenceEqual(members))
+            return AtKey($"""
+                UPDATE portaqor.conversation
+                   SET content = $6, min_participants = $9,
+                       expires_at = CASE WHEN $8 THEN clock_timestamp() + $7 ELSE expires_at END
+                 WHERE {Here} AND id = $5
+                """, Parameters.Id(id), content, idle, extend, minimum);
+
+        var viewers = group.Viewers;
         // Keep invitations for erasure even if the invitee has not joined. Only members prolong the room.
         var known = group.Selected.Length == 0 ? members : group.Selected;
         Guid[] contacts = [.. known.Where(viewers.ContainsKey).Select(person => viewers[person])];
-        await using var save = AtKey(options.ResolveParticipants ? SaveWithParticipants : Save, Ids(group.Address), Parameters.Id(id), Parameters.Id(contact), Ids(members), Ids(contacts),
-            new NpgsqlParameter<byte[]> { TypedValue = JsonSerializer.SerializeToUtf8Bytes(history, PortaqorJson.Plain) },
-            Parameters.Time(options.IdleAtMost ?? definition.Idle), new NpgsqlParameter<bool> { TypedValue = sent },
-            Parameters.Number(history.Last == 0 ? 1 : options.MinParticipants));
-        if (options.ResolveParticipants)
+        Guid[] added = options.ResolveParticipants ? [.. members.Except(previous).Where(viewers.ContainsKey)] : [];
+        var save = AtKey(added.Length == 0 ? Save : SaveWithParticipants, Ids(group.Address), Parameters.Id(id), Parameters.Id(contact),
+            Ids(members), Ids(contacts), content, idle, extend, minimum);
+        if (added.Length > 0)
         {
-            Guid[] active = [.. members.Where(viewers.ContainsKey)];
-            save.Parameters.Add(Ids(active));
-            save.Parameters.Add(Ids([.. active.Select(viewer => viewers[viewer])]));
+            save.Parameters.Add(Ids(added));
+            save.Parameters.Add(Ids([.. added.Select(viewer => viewers[viewer])]));
         }
-
-        await save.ExecuteNonQueryAsync(token);
+        return save;
     }
 
     private async Task<Dictionary<Guid, Guid>> ViewersAsync(CancellationToken token)

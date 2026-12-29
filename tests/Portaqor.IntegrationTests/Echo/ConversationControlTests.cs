@@ -220,6 +220,36 @@ public sealed class ConversationControlTests(PostgresFixture postgres)
     }
 
     [Fact]
+    public async Task Repeated_sends_record_each_participating_visit_only_once()
+    {
+        await using var world = await StartAsync(new ConversationOptions { ResolveParticipants = true });
+        // Count attempted inserts too. A uniqueness check still costs work for every existing reader.
+        await world.ExecuteAsync("""
+            CREATE SEQUENCE participant_attempts;
+            CREATE FUNCTION count_attempt() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN
+                PERFORM nextval('participant_attempts');
+                RETURN NEW;
+            END
+            $$;
+            CREATE TRIGGER count_attempt BEFORE INSERT ON portaqor.conversation_participant
+                FOR EACH ROW EXECUTE FUNCTION count_attempt()
+            """);
+        var (ada, ben) = (Guid.NewGuid(), Guid.NewGuid());
+        await using var a = await world.OpenAsync(ada, Order);
+        await using var b = await world.OpenAsync(ben, Order);
+        await Task.WhenAll(a.UntilAsync("ready"), b.UntilAsync("ready"));
+        using var first = world.Client(ada);
+        using var other = world.Client(ben);
+        var id = (await RequestAsync(first, "open")).GetProperty("id").GetGuid();
+        await RequestAsync(other);
+        for (var i = 0; i < 10; i++) await RequestAsync(first, "send", id: id);
+        var people = await world.System().Live.Conversations.ParticipantsAsync("order", "a", id, Token);
+        Assert.Equivalent(new[] { ada, ben }, people.Values, strict: true);
+        Assert.Equal(2L, await world.ScalarAsync("SELECT last_value FROM participant_attempts"));
+    }
+
+    [Fact]
     public async Task A_departed_reader_is_resolvable_only_with_explicit_participant_permission()
     {
         await using var world = await StartAsync(new ConversationOptions { AllowServerEnd = true, ResolveParticipants = true });
