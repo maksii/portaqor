@@ -40,6 +40,9 @@ internal sealed record PortaqorSettings
     /// <summary>How old a cached decision may be, unless an operation says something else.</summary>
     public required TimeSpan MaxDecisionAge { get; init; }
 
+    /// <summary>Host ceiling for positive record checks, even on a registration with a longer age.</summary>
+    public required TimeSpan MaxRecordAge { get; init; }
+
     /// <summary>After a restore: no job, schedule or outgoing webhook runs until staff release it.</summary>
     public required bool Paused { get; init; }
 
@@ -196,6 +199,11 @@ internal sealed record WorkerSettings
 
 internal sealed record LiveSettings
 {
+    /// <summary>When set, also caps explicit scope ages on streams and polls.</summary>
+    public TimeSpan? MaxDecisionAge { get; init; }
+
+    public required TimeSpan RecheckEvery { get; init; }
+
     /// <summary>A stream ends after this time or with the token.</summary>
     public required TimeSpan StreamDuration { get; init; }
 

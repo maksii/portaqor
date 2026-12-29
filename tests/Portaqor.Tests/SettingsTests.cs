@@ -39,7 +39,22 @@ public sealed class SettingsTests
         Assert.Equal((25, 10, 5000), (settings.Files.MaxMb, settings.Live.StreamsPerContact, settings.Live.StreamsPerInstance));
         Assert.Equal(TimeSpan.FromSeconds(200), settings.Live.StreamDuration);
         Assert.Equal(TimeSpan.FromSeconds(60), settings.MaxDecisionAge);
+        Assert.Equal(TimeSpan.FromHours(1), settings.MaxRecordAge);
+        Assert.Null(settings.Live.MaxDecisionAge);
+        Assert.Equal(TimeSpan.FromSeconds(28), settings.Live.RecheckEvery);
         Assert.False(settings.Paused);
+    }
+
+    [Theory]
+    [InlineData("Decisions:MaxRecordAge", "00:00:00", "01:00:01")]
+    [InlineData("Live:MaxDecisionAge", "00:00:30", "00:00:31")]
+    [InlineData("Live:RecheckEvery", "00:00:01", "00:00:00")]
+    [InlineData("Live:RecheckEvery", "00:00:28", "00:00:29")]
+    public void Record_and_live_limits_are_bounded(string name, string good, string bad)
+    {
+        var key = $"Portaqor:{name}";
+        Assert.Empty(TestModel.Create(changes: [(key, good)]).Problems);
+        Assert.Contains(TestModel.Create(changes: [(key, bad)]).Problems, problem => problem.Contains(key, StringComparison.Ordinal));
     }
 
     [Fact]

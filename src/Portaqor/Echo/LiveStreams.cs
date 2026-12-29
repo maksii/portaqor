@@ -39,6 +39,10 @@ internal sealed partial class LiveStreams(PortaqorSettings settings, SiteRegistr
     /// </summary>
     public static readonly TimeSpan MostAge = TimeSpan.FromSeconds(30);
 
+    // Every schedule has the same two seconds for an answer to arrive before delivery pauses.
+    private static readonly TimeSpan Grace = MostAge - CheckEvery;
+    private readonly TimeSpan _grantLifetime = settings.Live.RecheckEvery + Grace;
+
     /// <summary>When the last answer was that nobody knows. The events then wait for the next one.</summary>
     private static readonly TimeSpan CheckAgain = TimeSpan.FromSeconds(10);
 
@@ -128,7 +132,7 @@ internal sealed partial class LiveStreams(PortaqorSettings settings, SiteRegistr
             {
                 _receivers.Add(key, receiver);
                 // After a restart all pages come at once. Their checks are spread over the whole time.
-                receiver.CheckAt = now + Ticks(CheckEvery * Random.Shared.NextDouble());
+                receiver.CheckAt = now + Ticks(Limits.RecheckEvery * Random.Shared.NextDouble());
             }
 
             var stream = new LiveStream(this, http, receiver, topics, visitor)
@@ -172,8 +176,9 @@ internal sealed partial class LiveStreams(PortaqorSettings settings, SiteRegistr
             stream.Topics = [.. stream.Topics.Where(topic => answers[topic.Question].Answer is not ScopeAnswer.Refused)];
             foreach (var topic in stream.Topics) topic.HeldFrom = from;
             stream.HasBegun = true;
-            // The token may have expired while the rules ran. Leave the topics held until the watch ends the stream.
-            if (time.GetTimestamp() < stream.EndsAt) Apply(stream, answers, isFirst: true);
+            // A slow opening can outlast the token or the first grant. Keep topics held until the watch ends or checks the stream.
+            var openedAt = time.GetTimestamp();
+            if (openedAt < stream.EndsAt && !Expired(stream, openedAt)) Apply(stream, answers, isFirst: true);
             TrackPresence(stream);
             if (isDelayed) Send(stream, Frame.Delayed);
             if (stream.Topics.Count == 0) End(stream, Frame.EndOfPermission);
@@ -378,7 +383,7 @@ internal sealed partial class LiveStreams(PortaqorSettings settings, SiteRegistr
         }
     }
 
-    private bool Expired(LiveStream stream, long now) => now >= stream.ScopeDeadline || time.GetElapsedTime(stream.CheckedAt, now) >= MostAge;
+    private bool Expired(LiveStream stream, long now) => now >= stream.ScopeDeadline || time.GetElapsedTime(stream.CheckedAt, now) >= _grantLifetime;
 
     /// <summary>Uses the answers of a check that began at <paramref name="askedAt"/>.</summary>
     public void Apply(Receiver receiver, IReadOnlyDictionary<Question, TopicAnswer> answers, long askedAt)
@@ -387,7 +392,7 @@ internal sealed partial class LiveStreams(PortaqorSettings settings, SiteRegistr
         {
             receiver.IsChecking = false;
             var now = time.GetTimestamp();
-            if (time.GetElapsedTime(askedAt, now) >= MostAge)
+            if (time.GetElapsedTime(askedAt, now) >= _grantLifetime)
             {
                 foreach (var stream in receiver.Streams)
                     if (stream.HasBegun && stream.CheckedAt <= askedAt) Hold(stream);
@@ -424,8 +429,13 @@ internal sealed partial class LiveStreams(PortaqorSettings settings, SiteRegistr
     // Under the lock
     // ---------------------------------------------------------------------------------------------------------------------
 
-    private static TimeSpan EveryOf(Receiver receiver) => receiver.Streams.Any(stream => stream.PageId is not null) ? CheckDetailedEvery
-        : receiver.Streams.Any(stream => stream.AnnouncesPresence) ? CheckAnnouncedEvery : CheckEvery;
+    private TimeSpan EveryOf(Receiver receiver)
+    {
+        var every = Limits.RecheckEvery;
+        if (every > CheckDetailedEvery && receiver.Streams.Any(stream => stream.PageId is not null)) return CheckDetailedEvery;
+        if (every > CheckAnnouncedEvery && receiver.Streams.Any(stream => stream.AnnouncesPresence)) return CheckAnnouncedEvery;
+        return every;
+    }
 
     private void ThrowIfFull(SiteRuntime site, IPAddress? visitor)
     {
@@ -455,7 +465,7 @@ internal sealed partial class LiveStreams(PortaqorSettings settings, SiteRegistr
                 // A contact check must not renew this grant. A delayed retained answer cannot revive a held topic.
                 var next = answer.RecheckAt ?? stream.CheckedAt + Ticks(every);
                 var now = time.GetTimestamp();
-                if (answer.Answer == ScopeAnswer.Allowed && (now >= next + Ticks(MostAge - CheckEvery)
+                if (answer.Answer == ScopeAnswer.Allowed && (now >= next + Ticks(Grace)
                     || answer.RecheckAt.HasValue && (topic.HeldFrom is not null || next <= now)))
                 {
                     answer = new TopicAnswer(ScopeAnswer.Unknown, null);
@@ -488,7 +498,7 @@ internal sealed partial class LiveStreams(PortaqorSettings settings, SiteRegistr
         stream.ScopeDeadline = long.MaxValue;
         foreach (var topic in stream.Topics)
         {
-            if (topic.RecheckAt != 0) stream.ScopeDeadline = Math.Min(stream.ScopeDeadline, topic.RecheckAt + Ticks(MostAge - CheckEvery));
+            if (topic.RecheckAt != 0) stream.ScopeDeadline = Math.Min(stream.ScopeDeadline, topic.RecheckAt + Ticks(Grace));
         }
 
         var lists = ListsOf(allowed ?? []);

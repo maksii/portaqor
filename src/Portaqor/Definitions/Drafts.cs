@@ -66,6 +66,8 @@ internal sealed class CallDraft(PortaqorBuilder owner, DraftKind kind, string na
 
     public TimeSpan? MaxDecisionAge { get; set; }
 
+    public TimeSpan? MaxRecordAge { get; set; }
+
     public int? BodyKb { get; set; }
 
     public int? PerMinute { get; set; }
@@ -194,6 +196,8 @@ internal sealed record LinkDraft(string Name, string Table, Func<object, Guid?>?
 internal sealed class ScopeDraft(string name) : Draft<ScopeDraft>
 {
     public TimeSpan? MaxDecisionAge { get; set; }
+
+    public TimeSpan? MaxRecordAge { get; set; }
 
     public TimeSpan? RecheckEvery { get; set; }
 

@@ -38,6 +38,10 @@ internal sealed record DataRules
 
     public required Rule Rule { get; init; }
 
+    public TimeSpan MaxRecordAge { get; init; } = TimeSpan.FromHours(1);
+
+    public TimeSpan RecordAge(TimeSpan maxAge) => MaxRecordAge < maxAge ? MaxRecordAge : maxAge;
+
     public required TargetKind Target { get; init; }
 
     /// <summary>Null only for <see cref="TargetKind.None"/>.</summary>
@@ -106,6 +110,7 @@ internal sealed record DataRules
     {
         Label = label,
         Rule = rule,
+        MaxRecordAge = MaxRecordAge,
         Target = Target is TargetKind.FoundRecord ? TargetKind.Record : Target,
         Table = Table,
         Named = named,

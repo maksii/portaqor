@@ -35,6 +35,26 @@ public sealed class RegistrationTests
         Assert.Equal(new CaseResult(input.CaseId), await operation.Handler(new TestContextOf(), input, TestContext.Current.CancellationToken));
     }
 
+    [Fact]
+    public void A_record_age_can_only_shorten_the_host_and_decision_age_and_also_applies_to_job_rules()
+    {
+        var age = TimeSpan.FromSeconds(7);
+        var job = TestModel.Valid(p => p.Job<CaseInput, None>("job").OnRecord("smp_case", input => input.CaseId, Privilege.Read)
+            .MaxRecordAge(TimeSpan.FromMinutes(1)).Allow(Rule.Baseline()).Handle((_, _, _) => Task.FromResult(None.Value)),
+            changes: [("Portaqor:Decisions:MaxRecordAge", "00:00:07")]).Jobs["job"];
+        foreach (var data in new[] { job.Start, job.Data, job.Watch, job.Cancel })
+        {
+            Assert.Equal(age, data.MaxRecordAge);
+            Assert.Equal(TimeSpan.Zero, data.RecordAge(TimeSpan.Zero));
+        }
+
+        Assert.Contains("MaxRecordAge", TestModel.OneProblem(p => p.Scope("case").OnRecord("smp_case").Allow(Rule.Baseline())
+            .MaxRecordAge(TimeSpan.FromHours(2))), StringComparison.Ordinal);
+        Assert.Contains("MaxRecordAge", TestModel.OneProblem(p => p.Operation<CaseInput, None>("read")
+            .OnRecord("smp_case", input => input.CaseId, Privilege.Read).ReadOnly().Allow(Rule.Baseline())
+            .MaxRecordAge(TimeSpan.FromSeconds(-1)).Handle((_, _, _) => Task.FromResult(None.Value))), StringComparison.Ordinal);
+    }
+
     [Theory]
     [InlineData("Portaqor:Disabled:0:Name", "order.export")]
     [InlineData("Portaqor:Disabled:0", " ")]

@@ -312,7 +312,7 @@ internal sealed partial class RegistrationsBuilder
         return new ScopeDefinition
         {
             Name = scope.Name,
-            Data = new DataRules { Label = label, Rule = rule, Target = scope.Data.Target, Table = scope.Data.Table, Named = scope.Data.Named },
+            Data = new DataRules { Label = label, Rule = rule, Target = scope.Data.Target, Table = scope.Data.Table, Named = scope.Data.Named, MaxRecordAge = scope.Data.RecordAge(RecordAge(draft.MaxRecordAge)) },
             Sites = scope.Sites,
             SharedWith = scope.SharedWith,
             Shown = new JobShown(draft.Name, scope),
@@ -455,6 +455,7 @@ internal sealed partial class RegistrationsBuilder
             {
                 Label = label,
                 Rule = draft.Rule,
+                MaxRecordAge = RecordAge(draft.MaxRecordAge),
                 Target = target,
                 Table = draft.Table,
                 Reason = draft.Reason,
@@ -597,11 +598,14 @@ internal sealed partial class RegistrationsBuilder
         return new FileRule(maxMb * 1024L * 1024L, known.ToFrozenSet(StringComparer.Ordinal), draft.FileCheck);
     }
 
+    private TimeSpan RecordAge(TimeSpan? age) => age is { } limit && limit < _settings.MaxRecordAge ? limit : _settings.MaxRecordAge;
+
     private void Limits(string label, CallDraft draft)
     {
         if (draft.BodyKb is < 1 or > 102_400) _problems.Add($"{label}: Limits needs a body of 1 to 102400 KB.");
         if (draft.PerMinute < 1) _problems.Add($"{label}: Limits needs 1 or more calls a minute.");
         if (draft.MaxDecisionAge is { } age && (age < TimeSpan.Zero || age > OneHour)) _problems.Add($"{label}: MaxDecisionAge must be between zero and one hour.");
+        if (draft.MaxRecordAge is { } record && (record < TimeSpan.Zero || record > OneHour)) _problems.Add($"{label}: MaxRecordAge must be between zero and one hour.");
         if (draft.TimeLimit is { } limit && (limit <= TimeSpan.Zero || limit > TimeSpan.FromDays(1))) _problems.Add($"{label}: TimeLimit must be more than zero and at most one day.");
     }
 
@@ -681,6 +685,7 @@ internal sealed partial class RegistrationsBuilder
         }
 
         if (draft.MaxDecisionAge is { } age && (age < TimeSpan.Zero || age > OneHour)) _problems.Add($"{label}: MaxDecisionAge must be between zero and one hour.");
+        if (draft.MaxRecordAge is { } record && (record < TimeSpan.Zero || record > OneHour)) _problems.Add($"{label}: MaxRecordAge must be between zero and one hour.");
         if (draft.RecheckEvery is { } every && (every < TimeSpan.FromSeconds(1) || every > OneHour)) _problems.Add($"{label}: RecheckEvery must be between one second and one hour.");
         if (draft.MaxDetailBytes is < 1 or > Echo.PresenceEndpoint.MostBytes) _problems.Add($"{label}: Details takes 1 to 1024 bytes.");
         if (draft.PollPresence is { } poll)
@@ -717,7 +722,11 @@ internal sealed partial class RegistrationsBuilder
             NeedsContinuity = continuity,
             Details = details,
             LeaveAfter = draft.LeaveAfter ?? (draft.Details is null && !continuity ? ScopeDefinition.DefaultLeave : ScopeDefinition.DefaultLeaveWithDetails),
-            Data = new DataRules { Label = label, Rule = draft.Rule, Target = target, Table = draft.Table, Named = draft.Table is null ? Privilege.None : Privilege.Read, Also = draft.Also ?? Privilege.None },
+            Data = new DataRules
+            {
+                Label = label, Rule = draft.Rule, Target = target, Table = draft.Table, MaxRecordAge = RecordAge(draft.MaxRecordAge),
+                Named = draft.Table is null ? Privilege.None : Privilege.Read, Also = draft.Also ?? Privilege.None,
+            },
             Sites = sites,
             SharedWith = OtherSites(label, draft.SharedWith, sites),
         };

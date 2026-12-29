@@ -35,6 +35,7 @@ internal static partial class SettingsLoader
             else entry.Finish();
         }
 
+        var decisions = reader.Section("Decisions");
         var settings = new PortaqorSettings
         {
             Environments = environments,
@@ -51,11 +52,13 @@ internal static partial class SettingsLoader
             WebhookEndpoints = reader.Named("WebhookEndpoints").ToDictionary(entry => entry.Name, entry => Endpoint(entry.Name, entry.Reader), StringComparer.Ordinal),
             AccessPaths = reader.Named("AccessPaths").ToDictionary(entry => entry.Name, entry => AccessPath(entry.Name, entry.Reader), StringComparer.Ordinal),
             Admin = reader.Has("Admin") ? Admin(reader.Section("Admin")) : null,
-            MaxDecisionAge = Decisions(reader.Section("Decisions")),
+            MaxDecisionAge = decisions.Duration("MaxAge", TimeSpan.FromSeconds(60), TimeSpan.Zero, TimeSpan.FromHours(1)),
+            MaxRecordAge = decisions.Duration("MaxRecordAge", TimeSpan.FromHours(1), TimeSpan.Zero, TimeSpan.FromHours(1)),
             Paused = reader.Flag("Paused"),
             Disabled = reader.Texts("Disabled"),
             Secrets = secrets,
         };
+        decisions.Finish();
         reader.Finish();
         return settings with { Warnings = [.. findings.Warnings.Order(StringComparer.Ordinal)] };
     }
@@ -266,6 +269,8 @@ internal static partial class SettingsLoader
     {
         var settings = new LiveSettings
         {
+            MaxDecisionAge = section.Has("MaxDecisionAge") ? section.Duration("MaxDecisionAge", TimeSpan.FromSeconds(30), TimeSpan.Zero, TimeSpan.FromSeconds(30)) : null,
+            RecheckEvery = section.Duration("RecheckEvery", TimeSpan.FromSeconds(28), Second, TimeSpan.FromSeconds(28)),
             StreamDuration = section.Duration("StreamDuration", TimeSpan.FromSeconds(200), Second, TimeSpan.FromHours(1)),
             StreamsPerContact = section.Number("StreamsPerContact", 10),
             StreamsPerInstance = section.Number("StreamsPerInstance", 5000),
@@ -502,13 +507,6 @@ internal static partial class SettingsLoader
 
         section.Finish();
         return links;
-    }
-
-    private static TimeSpan Decisions(SettingsReader section)
-    {
-        var age = section.Duration("MaxAge", TimeSpan.FromSeconds(60), TimeSpan.Zero, TimeSpan.FromHours(1));
-        section.Finish();
-        return age;
     }
 
     private static Uri WithSlash(Uri address) => address.AbsolutePath.EndsWith('/') ? address : new Uri(address.AbsoluteUri + "/");
