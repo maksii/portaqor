@@ -132,6 +132,18 @@ internal static class JobSql
            AND NOT EXISTS (SELECT 1 FROM portaqor.job_input WHERE job_id = $1 AND used_by = $3)
         """;
 
+    /// <summary>
+    /// $1 job, $2 its file. From now on every statement treats the job as one without a file. Changes nothing when it is released already.
+    /// </summary>
+    public const string ReleaseFile = """
+        WITH j AS (
+            UPDATE portaqor.job SET file_id = NULL WHERE id = $1 AND file_id = $2 RETURNING id, attempt
+        ), line AS (
+            INSERT INTO portaqor.job_timeline (job_id, kind, attempt) SELECT id, 'file_released', attempt FROM j
+        )
+        UPDATE portaqor.temporary_file SET delete_after = '-infinity' WHERE id = $2 AND job_id = (SELECT id FROM j)
+        """;
+
     /// <summary>$1 job, $2 wait.</summary>
     public const string WaitRead = """
         SELECT value, originator_kind, contact_id, originator_name, received_at FROM portaqor.job_input WHERE job_id = $1 AND used_by = $2

@@ -26,6 +26,9 @@
 - Let a job [go on without an answer](docs/contracts.md#waiting-for-input) with `TryWaitForAsync`, which returns null at the
   deadline, or continue later with `DelayAsync`. Neither holds a worker or repeats finished steps.
 - Give a wait a [key](docs/contracts.md#waiting-for-input) when a job can skip an earlier one, so it never takes the old answer.
+- [Release the file of a job](docs/contracts.md#release-the-file-of-a-job) with `ReleaseFileAsync` when the job has finished with it. The job
+  can then wait longer than 24 hours, and later attempts run without the file.
+- Say when a job should [run again](docs/contracts.md#how-an-attempt-ends) with `RetryAfter` of `PortaqorException`.
 - Create a row [with an ID of your choice](docs/contracts.md#choose-the-id-of-a-new-row), such as
   `context.StepId("tracking-row")`, which is the same in every attempt of a job. A step that is interrupted after
   Dataverse stored the row returns its ID instead of creating a second row. A foreign row with that ID is a `conflict`.
@@ -56,6 +59,7 @@
 - Staff sign-in works while startup checks are still reading permissions. Sign-ins and refusals are in the audit.
 - The staff page and its exports mask passwords in URLs, replaces characters that change the direction of text, no longer names environments before
   sign-in, and tells the two hours apart when clocks go back.
+- An audit entry says when notes were [cut or left out](docs/contracts.md#context). Before, more than 20 notes were dropped in silence.
 - The audit no longer shows **Succeeded** for a job that has only started.
 - A write to a service without a body, such as a POST or DELETE, is no longer sent again by .NET when the service closes a
   reused connection without an answer. It now always has `Content-Length: 0`.

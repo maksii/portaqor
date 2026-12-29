@@ -55,7 +55,7 @@ internal sealed partial class JobAttempt : IDisposable
         _leaseSince = claimedAt;
         _startedAt = services.Time.GetTimestamp();
         Lease = new JobLease(job.Id, job.Attempt, instance);
-        _run = new JobRun(services, Lease);
+        _run = new JobRun(services, Lease) { FileId = job.FileId };
         _gaveUp = new Bell(services.Time);
     }
 
@@ -280,7 +280,7 @@ internal sealed partial class JobAttempt : IDisposable
         call.Input = input;
         // A replacement must not reuse the decision cached before staff queued it.
         call.Allow(await _services.Access.DecideAsync(call, definition, input, _job.Record, fresh: _job.IsResubmission, cancellationToken));
-        if (_job.FileId is { } file) call.File = await _services.Files.OpenAsync(call, file, cancellationToken);
+        if (_job.FileId is { } file) call.SetFile(await _services.Files.OpenAsync(call, file, cancellationToken));
         if (call.IsDetailed && definition.Logs is { } fields && call.Logger.IsEnabled(LogLevel.Information))
         {
             var text = _services.Redactor.Redact(JsonSerializer.Serialize(fields(input), PortaqorJson.Plain));
@@ -396,7 +396,7 @@ internal sealed partial class JobAttempt : IDisposable
         PortaqorException { Code: ErrorCode.Denied } => Denied(error.Message, error),
         PortaqorException { Code: ErrorCode.Unavailable } unavailable => new AttemptEnd.GivenBack("unavailable", Pause(unavailable.RetryAfter)) { Error = error },
         CommitUnknownException => new AttemptEnd.GivenBack("database", Pause(null)) { Error = error },
-        PortaqorException { Code: var code } => Fail(ErrorCodes.Text(code), Describe(error), error),
+        PortaqorException { Code: var code } known => Fail(ErrorCodes.Text(code), Describe(error), error) with { RetryAfter = known.RetryAfter },
         _ => Fail("failed", Describe(error), error),
     };
 
@@ -415,12 +415,14 @@ internal sealed partial class JobAttempt : IDisposable
     /// </summary>
     private TimeSpan Pause(TimeSpan? asked)
     {
-        var pause = asked is { } time && time > TimeSpan.Zero ? time : TimeSpan.FromSeconds(Math.Min(45, 5 * Math.Pow(2, Math.Min(_job.Deferrals, 10))));
+        var pause = asked ?? TimeSpan.FromSeconds(Math.Min(45, 5 * Math.Pow(2, Math.Min(_job.Deferrals, 10))));
         return pause * (1 + 0.2 * Random.Shared.NextDouble());
     }
 
-    private TimeSpan RetryDelay()
+    /// <summary>Before the next attempt after a failure: what the handler asks for, or the delay of the job.</summary>
+    private TimeSpan RetryDelay(TimeSpan? asked)
     {
+        if (asked is not null) return Pause(asked);
         var delay = _type.Delays[Math.Min(_job.Failures, _type.Delays.Count - 1)];
         return delay * (1 + _type.Jitter * (2 * Random.Shared.NextDouble() - 1));
     }
@@ -516,7 +518,7 @@ internal sealed partial class JobAttempt : IDisposable
                 break;
             case AttemptEnd.Failed failed:
                 _run.Reports.AddLast(work);
-                work.Add(WorkPhase.Write, JobSql.Failed, [id, DbValue.Of(failed.Code), DbValue.Json(failed.Detail), DbValue.Of(RetryDelay()), duration], EndedJob.ReadInto(released));
+                work.Add(WorkPhase.Write, JobSql.Failed, [id, DbValue.Of(failed.Code), DbValue.Json(failed.Detail), DbValue.Of(RetryDelay(failed.RetryAfter)), duration], EndedJob.ReadInto(released));
                 failed.Finish?.Invoke(work);
                 break;
             case AttemptEnd.GivenBack given:

@@ -340,6 +340,7 @@ public sealed class WaitTests(PostgresFixture postgres)
                 await ProblemAsync(() => c.TryWaitForAsync<Note>("unknown", TimeSpan.FromHours(1), stop));
                 await ProblemAsync(() => c.TryWaitForAsync<Answer>("approval", TimeSpan.FromHours(1), stop));
                 foreach (var key in new[] { null, " ", "a\nb", new string('k', 201) }) await ProblemAsync(() => c.DelayAsync(TimeSpan.FromHours(1), key!, stop));
+                await ProblemAsync(() => c.ReleaseFileAsync(stop));
                 await c.WaitForAsync<Note>("approval", TimeSpan.FromHours(1), stop);
                 return new Answer("");
             });
@@ -354,15 +355,16 @@ public sealed class WaitTests(PostgresFixture postgres)
         var job = await instance.StartJobAsync("order", new Note("chairs"), Ada);
         await lab.WaitForAsync(job, "waiting");
         Assert.Equal(["Wait outside a step.", "Wait outside a step.", "ArgumentOutOfRangeException", "ArgumentOutOfRangeException"], problems.Take(4));
-        Assert.Equal(10, problems.Count);
+        Assert.EndsWith("does not register AcceptsFile.", problems.Last(), StringComparison.Ordinal);
+        Assert.Equal(11, problems.Count);
         await ExpireAsync(lab, job);
         await lab.WaitForAsync(job, "failed");
         Assert.Equal("input_deadline", await lab.ScalarAsync<string>("SELECT error_code FROM portaqor.job WHERE id = $1", job));
 
-        var file = await instance.StartJobAsync("file", new Note(""), Ada);
+        var file = await instance.Call(Ada).Jobs.StartAsync("file", new Note(""), new FakeFile("orders.txt"), JobLab.Token);
         await lab.WaitForAsync(file, "succeeded");
-        Assert.All(problems.Skip(10), text => Assert.Contains("which is kept for 1.00:00:00. It cannot wait for 1.01:00:00", text, StringComparison.Ordinal));
-        Assert.Equal(12, problems.Count);
+        Assert.All(problems.Skip(11), text => Assert.Contains("which is kept for 1.00:00:00. It cannot wait for 1.01:00:00", text, StringComparison.Ordinal));
+        Assert.Equal(13, problems.Count);
 
         async Task ProblemAsync(Func<Task> run)
         {

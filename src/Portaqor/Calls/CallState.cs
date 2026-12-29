@@ -1,4 +1,5 @@
 using System.Diagnostics.CodeAnalysis;
+using System.Globalization;
 using System.Net;
 using Microsoft.Extensions.Logging;
 using Portaqor.Configuration;
@@ -44,9 +45,14 @@ internal enum CallKind
 /// </remarks>
 internal sealed class CallState
 {
+    private const int MostAuditNotes = 20;
+    private const int LongestAuditNote = 500;
+    private const string CutMark = " [cut]";
+
     private readonly CallFactory _factory;
     private readonly AsyncLocal<UnitOfWork?> _current = new();
     private readonly List<string> _auditNotes = [];
+    private int _auditNotesLeftOut;
     private readonly Lazy<IJobs> _jobs;
     private readonly Lazy<ILive> _live;
     private readonly Lazy<ISharedState> _state;
@@ -173,9 +179,14 @@ internal sealed class CallState
     /// <summary>The file that came with the call. Set by Files before the handler runs.</summary>
     public IncomingFile File
     {
-        get => field ?? throw Missing("file, because AcceptsFile is not registered");
-        set;
+        get => field ?? throw (Definition is JobDefinition { File: not null }
+            ? new InvalidOperationException($"{Name} has released its file. Keep what a later attempt needs in the result of a step.")
+            : Missing("file, because AcceptsFile is not registered"));
+        private set;
     }
+
+    /// <summary>Null after a job has released its file.</summary>
+    public void SetFile(IncomingFile? file) => File = file!;
 
     public IReadOnlyList<SiteInfo> SiteInfos => _siteInfos.Value;
 
@@ -197,12 +208,16 @@ internal sealed class CallState
 
     public INewRecords NewRecords => _newRecords.Value;
 
-    /// <summary>What the handler added to the audit entry.</summary>
+    /// <summary>What the handler added to the audit entry. A last line says how many notes were too many.</summary>
     public IReadOnlyList<string> AuditNotes
     {
         get
         {
-            lock (_auditNotes) return [.. _auditNotes];
+            lock (_auditNotes)
+            {
+                return _auditNotesLeftOut == 0 ? [.. _auditNotes]
+                    : [.. _auditNotes, string.Create(CultureInfo.InvariantCulture, $"[left out: {_auditNotesLeftOut} more, because an entry has at most {MostAuditNotes} notes]")];
+            }
         }
     }
 
@@ -226,10 +241,21 @@ internal sealed class CallState
         ArgumentException.ThrowIfNullOrWhiteSpace(text);
         lock (_auditNotes)
         {
-            if (_auditNotes.Count >= 20) return;
+            if (_auditNotes.Count >= MostAuditNotes)
+            {
+                _auditNotesLeftOut++;
+                return;
+            }
+
             // After a cut the audit writer could no longer recognize a configured secret spanning the boundary.
             var clean = _factory.Redactor?.Redact(text) ?? text;
-            _auditNotes.Add(clean.Length > 500 ? clean[..(char.IsHighSurrogate(clean[499]) ? 499 : 500)] : clean);
+            if (clean.Length > LongestAuditNote)
+            {
+                var end = LongestAuditNote - CutMark.Length;
+                clean = clean[..(char.IsHighSurrogate(clean[end - 1]) ? end - 1 : end)] + CutMark;
+            }
+
+            _auditNotes.Add(clean);
         }
     }
 

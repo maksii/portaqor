@@ -148,6 +148,31 @@ public sealed class AttemptTests(PostgresFixture postgres)
         Assert.Equal("6 0 7", (await lab.ListAsync("SELECT deferrals, failures, attempt FROM portaqor.job WHERE id = $1", job))[0]);
     }
 
+    [Theory]
+    [InlineData(ErrorCode.Unavailable, 120, 120)]
+    [InlineData(ErrorCode.Conflict, 120, 120)]
+    [InlineData(ErrorCode.Limited, 3 * 86_400, 86_400)]
+    [InlineData(ErrorCode.Conflict, -5, 10)]
+    public async Task A_handler_says_when_the_next_attempt_makes_sense(ErrorCode code, int asked, int expected)
+    {
+        var calls = 0;
+        await using var lab = await JobLab.CreateAsync(postgres, p => p.Job<Note, Answer>("busy").WithoutRecord("test").Allow(Rule.SignedIn()).Attempts(2)
+            .Handle((_, _, _) => Interlocked.Increment(ref calls) == 1
+                ? throw new PortaqorException(code, "Come back later.") { RetryAfter = TimeSpan.FromSeconds(asked) }
+                : Task.FromResult(new Answer("done"))));
+        var instance = await lab.StartAsync();
+        var job = await instance.StartJobAsync("busy", new Note(""), Ada);
+        var failures = code is ErrorCode.Unavailable ? 0 : 1;
+        await Eventually.PassesAsync(async () => Assert.Equal(
+            $"queued 1 {failures}", (await lab.ListAsync("SELECT state, attempt, failures FROM portaqor.job WHERE id = $1", job))[0]));
+        var pause = await lab.ScalarAsync<double>("SELECT extract(epoch FROM run_after - now())::float8 FROM portaqor.job WHERE id = $1", job);
+        Assert.InRange(pause, (asked < 0 ? expected * 0.8 : expected) - 5, expected * 1.2);
+
+        await HurryAsync(lab, job);
+        await lab.WaitForAsync(job, "succeeded");
+        Assert.Equal(2, calls);
+    }
+
     [Fact]
     public async Task Failed_items_are_listed_beside_the_result()
     {

@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using Portaqor.Admin;
 using Portaqor.IntegrationTests.Files;
@@ -44,6 +45,32 @@ public sealed class AuditedWorkTests(PostgresFixture postgres)
         Assert.Contains("Idempotency-Key: [removed]", stored, StringComparison.Ordinal);
         Assert.DoesNotContain("private-", stored, StringComparison.Ordinal);
         Assert.DoesNotContain("invented", stored, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(20, null)]
+    [InlineData(21, "[left out: 1 more, because an entry has at most 20 notes]")]
+    [InlineData(1_300, "[left out: 1280 more, because an entry has at most 20 notes]")]
+    public async Task Audit_notes_beyond_the_limits_leave_a_visible_sign(int count, string? sign)
+    {
+        await using var world = await NoteWorld.StartAsync(postgres, register: p => p.Operation<Change, None>("case.inspect")
+            .OnRecord("smp_case", input => input.RecordId, Privilege.Read).Allow(Rule.Baseline()).ReadOnly().RequireAudit()
+            .Handle((context, _, _) =>
+            {
+                context.AddAuditNote(new string('a', 500));
+                context.AddAuditNote(new string('b', 501));
+                // Half of a character would be no valid text.
+                context.AddAuditNote(new string('c', 493) + "😀 and more");
+                for (var note = 4; note <= count; note++) context.AddAuditNote($"note {note}");
+                return Task.FromResult(None.Value);
+            }));
+
+        using var response = await world.PostAsync("operations/case.inspect", world.Ada, NoteWorld.Json(new Change(world.Case, "read")));
+        Assert.True(response.IsSuccessStatusCode);
+        var stored = JsonElement.Parse(await world.QueryAsync<string>("SELECT detail::text FROM portaqor.audit_entry WHERE operation = 'operation case.inspect'"))
+            .GetProperty("notes").EnumerateArray().Select(note => note.GetString()!).ToList();
+        string[] expected = [new('a', 500), new string('b', 494) + " [cut]", new string('c', 493) + " [cut]", .. Enumerable.Range(4, 17).Select(note => $"note {note}")];
+        Assert.Equal(sign is null ? expected : [.. expected, sign], stored);
     }
 
     [Fact]

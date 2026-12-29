@@ -137,6 +137,8 @@ internal sealed class TestFiles : IAsyncDisposable
 
         public Task<TValue> StepAsync<TValue>(string name, Func<StepContext, CancellationToken, Task<TValue>> run, CancellationToken cancellationToken) => throw new NotSupportedException();
 
+        public Task ReleaseFileAsync(CancellationToken cancellationToken) => throw new NotSupportedException();
+
         public Guid StepId(string name) => throw new NotSupportedException();
 
         public void BeginPart(string key) => throw new NotSupportedException();

@@ -5,7 +5,9 @@ using Microsoft.Extensions.DependencyInjection;
 using Portaqor.Files;
 using Portaqor.IntegrationTests.PageCalls;
 using Portaqor.IntegrationTests.Storage;
+using Portaqor.Storage;
 using Portaqor.TestKit;
+using Portaqor.Traverse;
 
 namespace Portaqor.IntegrationTests.Files;
 
@@ -17,6 +19,7 @@ public sealed class FileJobTests(PostgresFixture postgres)
     private static readonly TimeSpan Sweep = TimeSpan.FromSeconds(20);
 
     private readonly ConcurrentQueue<string> _hashes = new();
+    private readonly ConcurrentQueue<string> _problems = new();
 
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
@@ -39,6 +42,66 @@ public sealed class FileJobTests(PostgresFixture postgres)
 
             return None.Value;
         });
+
+    /// <summary>Copies the file in a step, gives it up, and goes on without it.</summary>
+    private void RegisterRelease(PortaqorBuilder p) => p.Job<Import, None>("case.import").OnRecord("smp_case", input => input.RecordId, Privilege.Read).Allow(Rule.Baseline()).StartableByPages()
+        .AcceptsFile(2, ".pdf").Attempts(3).Input<Approval>("approval").Handle(async (context, input, cancellationToken) =>
+        {
+            await context.StepAsync("copy", async (_, stop) =>
+            {
+                await using (var content = await context.File.OpenReadAsync(stop)) _hashes.Enqueue(Convert.ToHexString(await SHA256.HashDataAsync(content, stop)));
+                await context.ReleaseFileAsync(stop);
+                // It counts only with the step.
+                if (input.Way == "breaks in the step" && context.Attempt == 1) throw new InvalidOperationException("broken");
+                return context.File.Name;
+            }, cancellationToken);
+            await context.ReleaseFileAsync(cancellationToken);
+            _problems.Enqueue(Assert.Throws<InvalidOperationException>(() => context.File).Message);
+            if (input.Way == "fails after it" && context.Attempt == 1) throw new PermanentJobException("The archive is closed.");
+            if (input.Way == "breaks after it" && context.Attempt == 1) throw new InvalidOperationException("broken");
+            await context.WaitForAsync<Approval>("approval", TimeSpan.FromDays(3), cancellationToken);
+            return None.Value;
+        });
+
+    [Theory]
+    [InlineData("waits", 1)]
+    [InlineData("breaks in the step", 2)]
+    [InlineData("breaks after it", 1)]
+    [InlineData("fails after it", 1)]
+    public async Task A_job_that_released_its_file_goes_on_without_it(string way, int reads)
+    {
+        await using var world = await NoteWorld.StartAsync(postgres, register: RegisterRelease);
+        var content = TestContent.Pdf(700_000);
+        var job = await StartJobAsync(world, way, content);
+        if (way == "fails after it")
+        {
+            // As the staff page does it.
+            await WaitAsync(world, job, "failed");
+            await NothingIsLeftAsync(world, Sweep);
+            Assert.Equal(1L, await world.QueryAsync<long>("SELECT count(*) FROM portaqor.job WHERE file_id IS NULL"));
+            var work = world.Product.Services.GetRequiredService<WorkUnits>().Begin();
+            world.Product.Services.GetRequiredService<IJobControl>().Retry(work, job, "staff:1");
+            await work.CommitAsync(Token);
+        }
+        else if (way != "waits")
+        {
+            await HoldRetryAsync(world);
+            if (way == "breaks in the step") Assert.Equal((1, 1), await LeftAsync(world));
+            else await NothingIsLeftAsync(world, Sweep);
+            await HurryAsync(world);
+        }
+
+        await WaitAsync(world, job, "waiting");
+        await NothingIsLeftAsync(world, Sweep);
+        Assert.Equal(3.0, await world.QueryAsync<double>("SELECT (extract(epoch FROM wait_deadline - now()) / 86400)::float8 FROM portaqor.job"), 0.01);
+        Assert.Equal(1L, await world.QueryAsync<long>("SELECT count(*) FROM portaqor.job_timeline WHERE kind = 'file_released'"));
+
+        using var response = await world.PostAsync($"jobs/{job:D}/input", world.Ada, NoteWorld.Json(new { name = "approval", value = new Approval(true) }));
+        Assert.True(response.IsSuccessStatusCode, (await PageAnswer.ReadAsync(response)).Text);
+        await WaitAsync(world, job, "succeeded");
+        Assert.Equal(Enumerable.Repeat(Convert.ToHexString(SHA256.HashData(content)), reads), _hashes);
+        Assert.All(_problems, problem => Assert.Contains("has released its file", problem, StringComparison.Ordinal));
+    }
 
     private Task<NoteWorld> StartAsync(string? database = null) => NoteWorld.StartAsync(postgres, register: Register, database: database);
 

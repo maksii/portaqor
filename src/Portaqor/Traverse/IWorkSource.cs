@@ -107,6 +107,9 @@ internal interface IJobRun
     /// </summary>
     Task<TValue> StepAsync<TValue>(string name, Func<StepContext, CancellationToken, Task<TValue>> run, CancellationToken cancellationToken);
 
+    /// <summary>As <see cref="JobContext.ReleaseFileAsync"/> describes it.</summary>
+    Task ReleaseFileAsync(CancellationToken cancellationToken);
+
     /// <summary>The ID that <see cref="WorkContext.StepId"/> describes. It belongs to the current part, as the name of a step does.</summary>
     Guid StepId(string name);
 

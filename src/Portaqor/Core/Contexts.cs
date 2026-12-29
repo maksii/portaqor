@@ -218,8 +218,21 @@ public class JobContext : WorkContext
     /// <summary>The schedule run for jobs started directly by a schedule. Null for other jobs or jobs stored by older versions.</summary>
     public virtual ScheduleRun? Schedule => Call.Start.Schedule;
 
-    /// <summary>The temporary file of the job. Throws when the job does not declare <c>AcceptsFile</c>.</summary>
+    /// <summary>
+    /// The temporary file of the job. Throws when the job does not declare <c>AcceptsFile</c>, and after <see cref="ReleaseFileAsync"/>.
+    /// </summary>
     public virtual IncomingFile File => Call.File;
+
+    /// <summary>
+    /// Gives the file up when the job has finished with it, for example after a step has copied it. The content is deleted within seconds. The job
+    /// can then wait longer than files are kept, and later attempts run without the file.
+    /// </summary>
+    /// <remarks>
+    /// Call it at the end of the step that uses the file: both are then stored together, and an interrupted step still has its file. Outside a step it
+    /// counts at once. Later attempts skip the finished step, so read <see cref="File"/> only in it. A second call does nothing.
+    /// </remarks>
+    /// <param name="cancellationToken">Ends with the attempt.</param>
+    public virtual Task ReleaseFileAsync(CancellationToken cancellationToken) => Call.Run.ReleaseFileAsync(cancellationToken);
 
     /// <summary>Saves progress and shows it to pages, at most once a second. Values in between are skipped.</summary>
     public virtual Task ReportAsync(JobProgress progress, CancellationToken cancellationToken) => Call.Run.ReportAsync(progress, cancellationToken);

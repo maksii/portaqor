@@ -265,8 +265,19 @@ public sealed class PortaqorException : Exception
     /// <summary>Messages for the page by field, only for <see cref="ErrorCode.Invalid"/>. Null when no field was named.</summary>
     public IReadOnlyDictionary<string, string[]>? Fields { get; }
 
-    /// <summary>When a repetition makes sense. Sent as <c>Retry-After</c>, and used as the delay of a job.</summary>
-    internal TimeSpan? RetryAfter { get; init; }
+    /// <summary>
+    /// When a repetition makes sense, for example what another system has sent as <c>Retry-After</c>. Null when nothing is known.
+    /// </summary>
+    /// <remarks>
+    /// A job runs again after this time, or up to a fifth later so that many jobs do not come back at once. More than one day counts as one day, and
+    /// zero or less as null. It changes neither which codes end a job nor how many attempts it has. A page gets it as <c>Retry-After</c>, but after
+    /// <see cref="ErrorCode.Unavailable"/> only when nothing can have happened yet.
+    /// </remarks>
+    public TimeSpan? RetryAfter
+    {
+        get;
+        init => field = value > TimeSpan.Zero ? value > TimeSpan.FromDays(1) ? TimeSpan.FromDays(1) : value : null;
+    }
 
     /// <summary>
     /// Refuses the input as <see cref="ErrorCode.Invalid"/> because of one field.

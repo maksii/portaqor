@@ -41,6 +41,9 @@ internal sealed partial class JobRun(EngineServices services, JobLease lease) : 
         }
     }
 
+    /// <summary>The temporary file of the job. Null when it has none, or has released it.</summary>
+    public Guid? FileId { get; set; }
+
     public ProgressReports Reports => _reports!;
 
     /// <summary>Ends when the job waits. The attempt is then over, whatever the handler does.</summary>
@@ -119,6 +122,23 @@ internal sealed partial class JobRun(EngineServices services, JobLease lease) : 
         }
     }
 
+    public async Task ReleaseFileAsync(CancellationToken cancellationToken)
+    {
+        if (Call.Definition is not JobDefinition { File: not null }) throw new InvalidOperationException($"{Call.Name} does not register AcceptsFile.");
+        await Call.Gate.PassAsync(cancellationToken);
+        if (FileId is not { } file) return;
+        // The sweep of the files deletes the content.
+        await Call.SaveAsync("release of a file", work =>
+        {
+            work.Add(WorkPhase.Write, JobSql.ReleaseFile, [DbValue.Of(Lease.JobId), DbValue.Of(file)]);
+            work.OnCommitted(() =>
+            {
+                FileId = null;
+                Call.SetFile(null);
+            });
+        }, cancellationToken);
+    }
+
     public async Task ReportAsync(JobProgress progress, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(progress);
@@ -171,8 +191,8 @@ internal sealed partial class JobRun(EngineServices services, JobLease lease) : 
     {
         // The step would be forgotten, and everything in it would run again after the wait.
         if (_inStep.Value) throw new InvalidOperationException("Wait outside a step.");
-        if (Call.Definition is JobDefinition { File: not null } && time > services.Settings.Retention.TemporaryFiles)
-            throw new InvalidOperationException($"{Call.Name} has a file, which is kept for {services.Settings.Retention.TemporaryFiles}. It cannot wait for {time}.");
+        if (FileId is not null && time > services.Settings.Retention.TemporaryFiles)
+            throw new InvalidOperationException($"{Call.Name} has a file, which is kept for {services.Settings.Retention.TemporaryFiles}. It cannot wait for {time}. Call ReleaseFileAsync when the file is not needed any more.");
         if (key is not null)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(key);

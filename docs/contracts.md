@@ -262,7 +262,7 @@ Every handler of an operation, job or event has these members:
 | `Access` | `ClearContactAsync` and `ClearSiteAsync` forget cached permissions on every instance |
 | `Service(name)` | An `HttpClient` for a registered [service](#outgoing-calls) |
 | `AsApplication(reason)` | Dataverse with all rights of the application user and **without a permission check**. Each use is logged |
-| `AddAuditNote(text)` | Adds a line to the audit. Use no names or other personal data |
+| `AddAuditNote(text)` | Adds a line to the audit. Use no names or other personal data. An entry keeps 20 notes of 500 characters: a longer one ends in `[cut]`, and a last line counts the notes that were left out |
 
 Portaqor commits changes from `Jobs`, `Live`, `State` and `Webhooks` with the operation result. They are
 discarded if the operation fails. One exception is `State.TrySetAsync`, which takes effect immediately.
@@ -859,7 +859,8 @@ A unique index in PostgreSQL decides, so two starts at the same moment on two in
 - `ReportAsync` stores progress at most once a second: percent, a text, and up to 4 KB of data. Up to 1 KB of data
   reaches pages with the [live event](#live-updates). A page that gets `dataOmitted` instead reads the state of the job.
 - `PartlySucceeded(failures)` ends the job as `partly_succeeded`.
-- `context.File` is the job's file, deleted when the job ends.
+- `context.File` is the job's file, deleted when the job ends. It is opened before every attempt, and a job whose file is gone fails.
+- A job that has finished with its file can [release it](#release-the-file-of-a-job).
 - Access is checked before every attempt and every 30 seconds. A public job started by a contact or
   visitor checks its rule only at the start because a challenge answer may work just once.
   Incoming callers and schedules still undergo the regular checks for the same job.
@@ -967,6 +968,41 @@ public sealed record ApprovalNeeded(Guid CaseId);
 - Each round runs the handler from the top and adds to the timeline. For something that repeats all the time use a [schedule](#schedules).
 - A job with a file cannot wait longer than the file is kept, [24 hours](#workers-live-updates-and-files) after the upload by default.
   All waits together count. A job that is still waiting then ends as failed, also with `TryWaitForAsync` and `DelayAsync`.
+  A job that has [released its file](#release-the-file-of-a-job) can wait as long as any other.
+
+### Release the file of a job
+
+Call `ReleaseFileAsync` at the end of the step that uses the file. Portaqor then deletes the content, and the job goes on
+without it: it can wait for days, and a later attempt also works after a failover that lost the file.
+
+```csharp
+p.Job<ScanInput, None>("scan.approve")
+    .WithoutRecord("The scan goes to the archive.")
+    .Allow(Rule.Roles("Case manager"))
+    .AcceptsFile(20, ".pdf")
+    .Input<Approval>("approval", Rule.Roles("Case manager"))
+    .StartableByPages()
+    .Handle(async (context, input, cancel) =>
+    {
+        await context.StepAsync("copy", async (_, stop) =>
+        {
+            await using var content = await context.File.OpenReadAsync(stop);
+            using var answer = await context.Service("archive").PutAsync(
+                new Uri($"scans/{context.JobId}", UriKind.Relative), new StreamContent(content), stop);
+            answer.EnsureSuccessStatusCode();
+            await context.ReleaseFileAsync(stop);
+        }, cancel);
+        await context.WaitForAsync<Approval>("approval", TimeSpan.FromDays(3), cancel);
+        return None.Value;
+    });
+
+public sealed record ScanInput([StringLength(200)] string Title);
+```
+
+- In a step the release is stored with the result. A step that is interrupted before that still has its file.
+  Outside a step it counts at once.
+- Afterwards `context.File` throws. Read it only in the step, and return from the step what later code needs, such as the name.
+- Releasing again does nothing. Staff can [retry](guides/operations.md#intervene-in-a-job) a failed job that has released its file.
 
 ### How an attempt ends
 
@@ -975,8 +1011,28 @@ public sealed record ApprovalNeeded(Guid CaseId);
 | Returns | `succeeded` or `partly_succeeded` |
 | Throws `PermanentJobException` | `failed` at once. The page sees the message |
 | Throws `PortaqorException` with `Invalid` or `Denied` | `failed` or `denied` at once |
-| Loses a dependency (`Unavailable`) or stops during shutdown | Queued again. This does not count as an attempt. After an outage it waits as long as the other side asks, or else 5 seconds that double up to 45 seconds |
+| Loses a dependency or throws `PortaqorException` with `Unavailable`, or stops during shutdown | Queued again. This does not count as an attempt. After an outage it waits as long as the other side asks, or else 5 seconds that double up to 45 seconds |
 | Throws anything else, or reaches the time limit | Runs again after 10 seconds, 30 seconds, 2 minutes and 10 minutes, then `failed` |
+
+Set `RetryAfter` when the handler knows when another attempt makes sense:
+
+```csharp
+p.Job<None, None>("archive.close-month")
+    .WithoutRecord("One archive for the whole site.")
+    .Allow(Rule.Systems())
+    .Handle(async (context, _, cancel) =>
+    {
+        using var answer = await context.Service("archive").GetAsync(new Uri("state", UriKind.Relative), cancel);
+        if (await answer.Content.ReadAsStringAsync(cancel) == "closing")
+            throw new PortaqorException(ErrorCode.Unavailable, "The archive is closing.") { RetryAfter = TimeSpan.FromMinutes(2) };
+        return None.Value;
+    });
+```
+
+The job does not run before that time. It can start up to a fifth later, so that many jobs do not come back at once.
+`RetryAfter` works for `Unavailable` and for every code that counts as a failure, such as `Conflict`. It does not change
+the number of attempts. More than one day counts as one day, and zero or less as not set. In an operation the page
+gets it as `Retry-After`, but with `Unavailable` only when nothing can have happened yet.
 
 ### Versions of a job
 

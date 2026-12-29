@@ -89,7 +89,7 @@ If a [scheduled job](jobs.md#schedule-a-job) never appeared, check **Schedules**
 zone and last job. Look in the host logs for `missed` (outside the allowed window) or `overlap` (the
 previous job was still active). Check whether the service is paused after a restore.
 
-A failed job that used a temporary file needs a fresh upload. Before using **Send again** under **Webhooks**,
+A failed job that still had its temporary file needs a fresh upload. Before using **Send again** under **Webhooks**,
 check whether the receiver processed the original message. The message keeps its ID so the receiver can
 recognize a duplicate.
 

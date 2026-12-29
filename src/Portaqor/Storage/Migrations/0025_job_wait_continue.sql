@@ -5,4 +5,4 @@ COMMENT ON COLUMN portaqor.job.wait_continue IS
 COMMENT ON COLUMN portaqor.job_input.originator_kind IS
     'Who sent it, for JobInput.From. ''erased'' after the data of the contact who sent it was erased. ''deadline'' when nobody did: the wait in used_by ended without an answer, or was a delay, which has no name.';
 COMMENT ON COLUMN portaqor.job_timeline.kind IS
-    'started, waiting, delayed, input, no_input, given_back, attempt_failed, worker_lost, cancel_requested, retried, resubmitted, released, or the final state of the job. Order by seq, never by time: the clock can step.';
+    'started, file_released, waiting, delayed, input, no_input, given_back, attempt_failed, worker_lost, cancel_requested, retried, resubmitted, released, or the final state of the job. Order by seq, never by time: the clock can step.';

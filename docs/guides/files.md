@@ -62,6 +62,7 @@ imports rows in batches and saves a step for each batch.
 By default Portaqor stores up to 25 MB per temporary file in unlogged PostgreSQL tables. A database crash
 or failover loses those uploads. Start a new job with a fresh upload. You can supply an `ITemporaryFileStore`
 instead. Portaqor deletes temporary files when the job ends or after 24 hours, whichever comes first.
+A job that has copied its file can [release it](../contracts.md#release-the-file-of-a-job) and then wait longer or outlive a failover.
 
 ## Check uploads
 

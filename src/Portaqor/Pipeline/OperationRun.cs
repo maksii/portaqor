@@ -120,7 +120,7 @@ internal sealed partial class OperationRun(PageServices services, PageCaller cal
     {
         var part = await Caller.OpenFileAsync(cancellationToken);
         _file = await Services.Files.ReceiveAsync(Call, operation.File!, part.Name, part.ContentType, part.Content, cancellationToken);
-        Call.File = _file.File;
+        Call.SetFile(_file.File);
     });
 
     /// <summary>Takes the key and states the intention for the audit, together when both are needed.</summary>

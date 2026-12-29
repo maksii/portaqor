@@ -167,8 +167,8 @@ the rule in the log.
   may still finish. Refresh to check the outcome. Cancellation cannot undo completed changes.
 - **Retry failed job** queues a failed job with the same ID, original contact and input. It resets the failure
   count and skips saved steps. Check for changes made outside saved steps before retrying. An administrator
-  can enable detailed logging for this job before the next attempt. Ask for a new upload if the job used
-  a temporary file. A visitor whose key expired must start a new job. Retry a scheduled job only when its
+  can enable detailed logging for this job before the next attempt. Ask for a new upload if the job still
+  had its temporary file. A visitor whose key expired must start a new job. Retry a scheduled job only when its
   schedule has no active run.
 - **Review this delivery** opens the failed webhook delivery. Check whether the receiver already processed
   the message before using **Send again** under **Webhooks**. A lost reply can look like a failed delivery.

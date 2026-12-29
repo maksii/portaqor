@@ -53,6 +53,9 @@ internal abstract record AttemptEnd
     internal sealed record Failed(string Code, byte[]? Detail, bool IsLast, Action<UnitOfWork>? Finish = null) : AttemptEnd
     {
         public override string Outcome => IsLast ? AuditOutcome.Failed : AuditOutcome.AttemptFailed;
+
+        /// <summary>When the handler wants the next attempt. Null: after the delay of the job.</summary>
+        public TimeSpan? RetryAfter { get; init; }
     }
 
     /// <summary>Goes back to the queue without a failure.</summary>

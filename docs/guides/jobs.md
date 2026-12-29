@@ -220,6 +220,8 @@ See [how an attempt ends](../contracts.md#how-an-attempt-ends) for retry delays 
 | To go on when nobody answers | [`context.TryWaitForAsync`](../contracts.md#waiting-for-input), which returns null after the deadline |
 | To look again later | [`context.DelayAsync`](../contracts.md#waiting-for-input), without holding a worker |
 | An uploaded file | `AcceptsFile`, see [Files](files.md#files-for-jobs) |
+| To wait for days after the file was used | [`context.ReleaseFileAsync`](../contracts.md#release-the-file-of-a-job) |
+| Another attempt at a certain time | [`RetryAfter`](../contracts.md#how-an-attempt-ends) of the exception |
 | No second job for the same record | [`OneAtATime`](#run-one-job-at-a-time) |
 | Let another user watch, cancel or answer | `Watch`, `Cancel` and `Input` with a rule |
 | Read older jobs after changing the input type | A higher version and [`FromVersion`](../contracts.md#versions-of-a-job) |
