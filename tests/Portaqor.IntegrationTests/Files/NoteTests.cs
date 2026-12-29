@@ -61,6 +61,45 @@ public sealed class NoteTests(PostgresFixture postgres)
     }
 
     [Fact]
+    public async Task The_host_can_expire_an_upload_answer_before_the_receipt_even_if_the_file_registration_asks_for_longer()
+    {
+        await using var world = await NoteWorld.StartAsync(postgres, register: p =>
+        {
+            p.Files("brief", "smp_case").Allow(Rule.Baseline()).Notes(Rule.Baseline()).Can(FileActions.Upload)
+                .Accepts(1, ".txt").KeepResultFor(TimeSpan.FromMinutes(30));
+            p.LimitResultRetention(TimeSpan.FromMinutes(2));
+        });
+        var key = PageWorld.NewKey();
+        using var client = new HttpClient(new SocketsHttpHandler { UseProxy = false });
+        var data = world.Product.Services.GetRequiredService<Portaqor.Storage.ContactData>();
+        const string name = "short-lived-answer.txt";
+        async Task<PageAnswer> SendAsync(string text)
+        {
+            using var request = world.Request(world.Product.Url, world.Ada, "operations/brief.upload",
+                NoteWorld.Form(new { recordId = world.Case }, name, new ByteArrayContent(Encoding.UTF8.GetBytes(text))));
+            request.Headers.Remove("Idempotency-Key");
+            request.Headers.Add("Idempotency-Key", key);
+            using var response = await client.SendAsync(request, Token);
+            return await PageAnswer.ReadAsync(response);
+        }
+
+        Assert.Equal("200", (await SendAsync("original")).Outcome);
+        Assert.Contains(name, (await SendAsync("original")).Text, StringComparison.Ordinal);
+        using var before = new StringWriter(CultureInfo.InvariantCulture);
+        await data.ExportAsync("main", world.Ada, before, Token);
+        Assert.Contains(name, before.ToString(), StringComparison.Ordinal);
+        await using var expire = world.Product.Services.GetRequiredService<Portaqor.Storage.IDatabase>().Source.CreateCommand(
+            "UPDATE portaqor.request_key SET result_until = now() - interval '1 minute' WHERE result_until = created_at + interval '2 minutes' AND result IS NOT NULL");
+        Assert.Equal(1, await expire.ExecuteNonQueryAsync(Token));
+        using var after = new StringWriter(CultureInfo.InvariantCulture);
+        await data.ExportAsync("main", world.Ada, after, Token);
+        Assert.DoesNotContain(name, after.ToString(), StringComparison.Ordinal);
+        Assert.Equal("200 already_done", (await SendAsync("original")).Outcome);
+        Assert.Equal("422 key_reused", (await SendAsync("modified")).Outcome);
+        Assert.Single(world.Dataverse.Rows("annotation"));
+    }
+
+    [Fact]
     public async Task Only_a_viewer_of_the_record_can_replay_its_file_change()
     {
         await using var world = await NoteWorld.StartAsync(postgres, register: p =>
