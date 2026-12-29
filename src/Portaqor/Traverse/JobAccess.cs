@@ -13,15 +13,6 @@ namespace Portaqor.Traverse;
 internal sealed partial class JobAccess(
     IDatabase database, IAccessControl access, Registrations registrations, SiteRegistry sites, PortaqorSettings settings, SingleJobs singles, IInstance instance, ILogger<JobAccess> logger) : IJobAccess
 {
-    /// <summary>$1 environment, $2 site, $3 type, $4 key. The job with this key, or null in a row when there are jobs whose key nobody knows.</summary>
-    private const string Single = """
-        SELECT id FROM portaqor.job WHERE environment = $1 AND site = $2 AND job_type = $3 AND single_key = $4 AND finished_at IS NULL
-        UNION ALL
-        SELECT NULL WHERE EXISTS (
-            SELECT 1 FROM portaqor.job WHERE environment = $1 AND site = $2 AND job_type = $3 AND finished_at IS NULL AND NOT single_checked)
-         ORDER BY id NULLS LAST LIMIT 1
-        """;
-
     private readonly IDatabase _database = database;
     private readonly IAccessControl _access = access;
     private readonly ILogger _logger = logger;
@@ -61,16 +52,17 @@ internal sealed partial class JobAccess(
         var isAdopted = false;
         while (true)
         {
-            List<Guid?> found;
+            List<StoredJob?> found;
             using (call.Timings.Measure(CallPart.Database))
             {
                 found = await _database.QueryAsync(
-                    Single, [DbValue.Of(call.Site.Environment.Name), DbValue.Of(call.Site.Name), DbValue.Of(definition.Name), DbValue.Bytes(key)],
-                    reader => reader.IsDBNull(0) ? (Guid?)null : reader.GetGuid(0), cancellationToken);
+                    StoredJob.Single, [DbValue.Of(settings.Retention.VisitorJobKeys), DbValue.Of(call.Site.Environment.Name), DbValue.Of(call.Site.Name),
+                        DbValue.Of(definition.Name), DbValue.Bytes(key)],
+                    reader => reader.IsDBNull(0) ? null : StoredJob.Read(reader, registrations), cancellationToken);
             }
 
             if (found is []) return null;
-            if (found[0] is not { } id)
+            if (found[0] is not { } stored)
             {
                 // Only jobs that nobody has looked at. One of them can have this key.
                 if (isAdopted) return null;
@@ -79,14 +71,16 @@ internal sealed partial class JobAccess(
                 continue;
             }
 
+            // The same scope, originator and watch checks as a read, without the state payload or the separate cancellation decision.
+            if (Find(call, stored) is not var (job, site, known)) return (stored.Id, false);
             try
             {
-                // One that ended while the rule was asked is in nobody's way any more.
-                if (!(await FindAsync(call, id, JobAction.Watch, null, maxAge, cancellationToken)).IsFinished) return (id, true);
+                var question = new Question(this, call, maxAge, cancellationToken);
+                return (job.Id, await question.AllowsAsync(job, site, known, known.Watch));
             }
             catch (PortaqorException exception) when (exception.Code is ErrorCode.Denied)
             {
-                return (id, false);
+                return (job.Id, false);
             }
         }
     }

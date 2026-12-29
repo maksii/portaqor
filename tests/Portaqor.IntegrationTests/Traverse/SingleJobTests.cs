@@ -1,5 +1,7 @@
 using System.Collections.Concurrent;
 using Microsoft.Extensions.DependencyInjection;
+using Npgsql;
+using Portaqor.IntegrationTests.Storage;
 using Portaqor.Storage;
 using Portaqor.TestKit;
 using Portaqor.Traverse;
@@ -34,6 +36,32 @@ public sealed class SingleJobTests(PostgresFixture postgres)
         {
             return exception.Code;
         }
+    }
+
+    [Fact]
+    public async Task Repeated_starts_need_only_the_watch_rule_and_access_columns()
+    {
+        await using var lab = await JobLab.CreateAsync(postgres, p => p.Job<Note, Answer>("export").WithoutRecord("test").Allow(Rule.SignedIn())
+            .Watch(Rule.Roles("Seller")).Cancel(Rule.Roles("Supervisor")).OneAtATime(input => input.Text)
+            .Handle((_, _, _) => Task.FromResult(new Answer(""))));
+        var input = new Note("A100");
+        var id = await lab.Add().Call(Ada).Jobs.StartAsync("export", input, JobLab.Token);
+        await lab.ExecuteAsync("UPDATE portaqor.job SET progress = jsonb_build_object('text', repeat('x', 60000)) WHERE id = $1", id);
+        var bytes = 0;
+        await using var counter = new CutConnection(new NpgsqlConnectionStringBuilder(lab.ConnectionString).Port)
+        {
+            ChangeAnswers = answer => Interlocked.Add(ref bytes, answer.Length),
+        };
+        var api = lab.Add(new JobInstanceOptions { Port = counter.Port });
+        lab.Access.Roles(Ben, "customers", "Seller");
+        lab.Access.Asked.Clear();
+        for (var i = 0; i < 10; i++) Assert.Equal(id, await api.Call(Ben).Jobs.StartAsync("export", input, JobLab.Token));
+        lab.Access.Roles(Ben, "customers");
+        Assert.Equal(ErrorCode.Conflict, await CodeAsync(() => api.Call(Ben).Jobs.StartAsync("export", input, JobLab.Token)));
+        TestContext.Current.TestOutputHelper!.WriteLine($"PostgreSQL sent {bytes} bytes and the worker asked {lab.Access.Asked.Count} access questions.");
+        Assert.InRange(bytes, 1, 32 * 1024);
+        Assert.Equal(22, lab.Access.Asked.Count);
+        Assert.DoesNotContain(lab.Access.Asked, question => question.Rule.Contains("Supervisor", StringComparison.Ordinal));
     }
 
     [Fact]
