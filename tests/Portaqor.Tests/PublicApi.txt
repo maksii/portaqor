@@ -63,6 +63,7 @@ abstract class Portaqor.CallBuilder<TSelf, TInput> : RuleBuilder<TSelf>
     TSelf Links(String relationship, String table, Func<TInput?, Guid?>? id = null, Rule? rule = null)
     TSelf Logs(Func<TInput?, Object?> fields)
     TSelf Lookup(String column, String table, Func<TInput?, Guid?>? id = null, Rule? rule = null)
+    TSelf MaxRecordAge(TimeSpan age)
     TSelf Public(PublicLimits limits, Func<TInput?, String> reference)
     TSelf Reads(String[] columns)
     TSelf ReadsFrom(String joinedTable, String[] columns)
@@ -104,6 +105,52 @@ enum Portaqor.Comparison
     LessThan = 4
     NotEqual = 1
     StartsWith = 8
+enum Portaqor.ConfiguredSignIn
+    ApiKey = 2
+    ClientCredentials = 1
+    ManagedIdentity = 0
+    None = 3
+sealed class Portaqor.ContactCardOptions : IEquatable<ContactCardOptions>
+    Boolean Cache { get; init; }
+    Boolean IncludeInactive { get; init; }
+    Int32 BatchSize { get; init; }
+    Int32 Capacity { get; init; }
+    Int32 MaxContacts { get; init; }
+    TimeSpan MaxAge { get; init; }
+    new()
+sealed class Portaqor.ConversationAddress : IEquatable<ConversationAddress>
+    String Environment { get; init; }
+    String Key { get; init; }
+    String Scope { get; init; }
+    String Site { get; init; }
+    new(String Environment, String Site, String Scope, String Key)
+enum Portaqor.ConversationAudience
+    Both = 0
+    EveryoneOnly = 1
+    PrivateOnly = 2
+enum Portaqor.ConversationEnd
+    Automatic = 2
+    Participant = 0
+    Starter = 1
+enum Portaqor.ConversationHistory
+    Retained = 0
+    SinceJoin = 1
+enum Portaqor.ConversationInvitation
+    AtSelection = 0
+    OnFirstAccess = 1
+sealed class Portaqor.ConversationOptions : IEquatable<ConversationOptions>
+    Boolean TrackUnread { get; init; }
+    ConversationAudience Audience { get; init; }
+    ConversationEnd End { get; init; }
+    ConversationHistory History { get; init; }
+    ConversationInvitation Invitation { get; init; }
+    Int32 MaxMessageBytes { get; init; }
+    Int32 MaxPrivateConversations { get; init; }
+    Int32 MaxPrivateParticipants { get; init; }
+    Int32 MaxViewers { get; init; }
+    Int32? Keep { get; init; }
+    TimeSpan? Idle { get; init; }
+    new()
 static class Portaqor.CreateBuilderExtensions
     static JobBuilder<CreateJobContext, TInput, TResult?> Under<TInput, TResult>(JobBuilder<CreateJobContext, TInput, TResult?> builder, String lookup, String table, Func<TInput, Guid> id)
     static OperationBuilder<CreateContext, TInput, TResult?> Under<TInput, TResult>(OperationBuilder<CreateContext, TInput, TResult?> builder, String lookup, String table, Func<TInput, Guid> id)
@@ -168,6 +215,10 @@ sealed class Portaqor.EventBuilder<TEvent>
 class Portaqor.EventContext : WorkContext
     new()
     virtual String EventId { get; }
+enum Portaqor.FailureDisclosure
+    CodeOnly = 2
+    Full = 0
+    ReasonOnly = 1
 sealed class Portaqor.FetchQuery
     FetchQuery OrderBy(String column, Boolean descending = False)
     FetchQuery Select(String[] columns)
@@ -186,6 +237,12 @@ enum Portaqor.FileActions
     None = 0
     Replace = 8
     Upload = 4
+sealed class Portaqor.FileInspection : IEquatable<FileInspection>
+    Boolean HideCheckMessage { get; init; }
+    Boolean RequireScanner { get; init; }
+    TimeSpan? CheckTimeout { get; init; }
+    TimeSpan? ScanTimeout { get; init; }
+    new()
 sealed class Portaqor.FilesBuilder : RuleBuilder<FilesBuilder>
     FilesBuilder Accepts(Int32 maxMb, String[] extensions)
     FilesBuilder AnnounceChanges(String scope)
@@ -193,6 +250,7 @@ sealed class Portaqor.FilesBuilder : RuleBuilder<FilesBuilder>
     FilesBuilder ChecksFile<TCheck>()
     FilesBuilder DiscardResult()
     FilesBuilder KeepResult()
+    FilesBuilder KeepResultFor(TimeSpan lifetime)
     FilesBuilder Notes(Rule rule)
     FilesBuilder RequiresAlso(Privilege privileges)
 interface Portaqor.IAccessCache
@@ -204,6 +262,7 @@ interface Portaqor.IBotCheck
     abstract Task<Boolean> PassesAsync(String answer, AccessQuestion question, CancellationToken cancellationToken)
 interface Portaqor.IContacts
     abstract Task<IReadOnlyDictionary<Guid, Row>> DescribeAsync(IEnumerable<Guid> ids, CancellationToken cancellationToken)
+    virtual Task<IReadOnlyDictionary<Guid, Row>> DescribeAsync(IEnumerable<Guid> ids, TimeSpan maxAge, CancellationToken cancellationToken)
 interface Portaqor.IDataverse
     abstract IAsyncEnumerable<T> QueryAllAsync<T>(FetchQuery query, CancellationToken cancellationToken)
     abstract Task DeleteAsync(String table, Guid id, CancellationToken cancellationToken)
@@ -295,6 +354,7 @@ interface Portaqor.ISharedState
     virtual Task AppendAsync<TValue>(String name, ScopeKey key, TValue value, Int32 keep, CancellationToken cancellationToken)
     virtual Task ClearAsync(String name, ScopeKey key, CancellationToken cancellationToken)
     virtual Task SetAsync<TValue>(String name, ScopeKey key, String entry, TValue value, LiveAudience audience, CancellationToken cancellationToken)
+    virtual Task SetAsync<TValue>(String name, ScopeKey key, String entry, TValue value, StateWriteOptions options, CancellationToken cancellationToken)
     virtual Task<TValue?> UpdateAsync<TValue>(String name, ScopeKey key, String entry, Func<TValue?, TValue?> change, CancellationToken cancellationToken)
 interface Portaqor.IStartCheck
     abstract Task CheckAsync(StartCheckReport report, CancellationToken cancellationToken)
@@ -320,18 +380,28 @@ sealed class Portaqor.JobBuilder<TContext, TInput, TResult> : CallBuilder<JobBui
     JobBuilder<TContext, TInput, TResult?> Attempts(Int32 count)
     JobBuilder<TContext, TInput, TResult?> Cancel(Rule rule)
     JobBuilder<TContext, TInput, TResult?> DiscardData(TimeSpan? after = null, TimeSpan? afterFailure = null)
+    JobBuilder<TContext, TInput, TResult?> EndAttempts(Int32 count)
+    JobBuilder<TContext, TInput, TResult?> EndLimits(TimeSpan timeLimit, Int32? runningPerSite = null)
+    JobBuilder<TContext, TInput, TResult?> EndRetryDelays(IReadOnlyList<TimeSpan> delays, Double jitter = 0.2)
     JobBuilder<TContext, TInput, TResult?> FromVersion(Int32 version, Func<JsonNode, JsonNode> convert)
     JobBuilder<TContext, TInput, TResult?> Input<TValue>(String name, Rule? rule = null)
     JobBuilder<TContext, TInput, TResult?> KeepData()
+    JobBuilder<TContext, TInput, TResult?> LiveProgressData(Int32 maxBytes)
+    JobBuilder<TContext, TInput, TResult?> NotifyStarter(JobNoticeOptions options)
     JobBuilder<TContext, TInput, TResult?> NotifyStarter(LiveDelivery delivery = OneActiveTab)
     JobBuilder<TContext, TInput, TResult?> OnEnded(Func<EndedJobContext, TInput, CancellationToken, Task> handler)
+    JobBuilder<TContext, TInput, TResult?> OnEnded(IReadOnlyList<JobEnd> outcomes, Func<EndedJobContext, TInput, CancellationToken, Task> handler)
     JobBuilder<TContext, TInput, TResult?> OnEnded<THandler>()
+    JobBuilder<TContext, TInput, TResult?> OnEnded<THandler>(IReadOnlyList<JobEnd> outcomes)
     JobBuilder<TContext, TInput, TResult?> OneAtATime(Func<TInput, Guid> key)
     JobBuilder<TContext, TInput, TResult?> OneAtATime(Func<TInput, String?> key)
+    JobBuilder<TContext, TInput, TResult?> OutageDelays(Backoff every, Double jitter = 0.2)
     JobBuilder<TContext, TInput, TResult?> Progress<TData>()
     JobBuilder<TContext, TInput, TResult?> Resubmittable()
+    JobBuilder<TContext, TInput, TResult?> RetryDelays(IReadOnlyList<TimeSpan> delays, Double jitter = 0.2)
     JobBuilder<TContext, TInput, TResult?> SharedWith(String[] sites)
     JobBuilder<TContext, TInput, TResult?> ShownOn(String scope, Rule rule)
+    JobBuilder<TContext, TInput, TResult?> ShownOn(String scope, Rule rule, Boolean? includeStarter = null, Int32 listLimit = 50)
     JobBuilder<TContext, TInput, TResult?> StartableByPages()
     JobBuilder<TContext, TInput, TResult?> Watch(Rule rule)
     Void Handle(Func<TContext, TInput, CancellationToken, Task<TResult?>> handler)
@@ -370,6 +440,14 @@ sealed class Portaqor.JobInput<TValue> : IEquatable<JobInput<TValue>>
     Originator From { get; init; }
     TValue Value { get; init; }
     new(TValue Value, Originator From)
+sealed class Portaqor.JobNoticeOptions : IEquatable<JobNoticeOptions>
+    Boolean IncludeCode { get; init; }
+    Boolean IncludeReason { get; init; }
+    Boolean IncludeRecord { get; init; }
+    IReadOnlyList<JobEnd>? Outcomes { get; init; }
+    LiveDelivery Delivery { get; init; }
+    String MessageName { get; init; }
+    new()
 sealed class Portaqor.JobProgress : IEquatable<JobProgress>
     Int32 Percent { get; init; }
     Object? Data { get; init; }
@@ -408,12 +486,14 @@ sealed class Portaqor.None : IEquatable<None>
 sealed class Portaqor.OperationBuilder<TContext, TInput, TResult> : CallBuilder<OperationBuilder<TContext, TInput, TResult>, TInput>
     OperationBuilder<TContext, TInput, TResult?> DiscardResult()
     OperationBuilder<TContext, TInput, TResult?> KeepResult()
+    OperationBuilder<TContext, TInput, TResult?> KeepResultFor(TimeSpan lifetime)
     OperationBuilder<TContext, TInput, TResult?> ReadOnly()
     Void Handle(Func<TContext, TInput, CancellationToken, Task<TResult?>> handler)
     Void Handle<THandler>()
 class Portaqor.OperationContext : PortaqorContext
     new()
     virtual IncomingFile File { get; }
+    virtual Void DiscardResult()
 sealed class Portaqor.OperationStart<TInput, TResult>
     OperationBuilder<CreateContext, TInput, TResult?> OnCreate(String table)
     OperationBuilder<ListContext, TInput, TResult?> OnList(String table)
@@ -462,26 +542,35 @@ sealed class Portaqor.PortaqorBuilder
     PortaqorBuilder Add<TModule>()
     PortaqorBuilder AdditionalInformation(String name, Int32 maxLength, String? pattern = null, Boolean mayContainIds = False)
     PortaqorBuilder Broadcast<TMessage>(String name)
+    PortaqorBuilder Broadcast<TMessage>(String name, Boolean includeVisitors)
     PortaqorBuilder Broadcast<TMessage>(String name, LiveDelivery delivery)
+    PortaqorBuilder ContactCards(ContactCardOptions options, String[] columns)
     PortaqorBuilder ContactCards(String[] columns)
     PortaqorBuilder ContactCards(TimeSpan maxAge, String[] columns)
     PortaqorBuilder DataverseToken(Func<DataverseTokenRequest, CancellationToken, Task<DataverseToken>> getToken)
     PortaqorBuilder DiscardResults()
     PortaqorBuilder KeptFor(TimeSpan lifetime)
+    PortaqorBuilder LimitAuditNotes(Int32 maxNotes, Int32 maxCharacters = 500)
+    PortaqorBuilder LimitResultRetention(TimeSpan maximum)
     PortaqorBuilder Message<TMessage>(String name, LiveDelivery delivery, String[] scopes)
     PortaqorBuilder Message<TMessage>(String name, String[] scopes)
+    PortaqorBuilder NamedRecipientsOnly()
     PortaqorBuilder Retention(String name, TimeSpan every, Func<IServiceProvider, CancellationToken, Task<Boolean>> runBatchAsync)
+    PortaqorBuilder ServerState<TValue>(String name, StateOptions options)
     PortaqorBuilder ServerState<TValue>(String name, TimeSpan expiresAfter, Boolean durable = True)
     PortaqorBuilder Service(String name, ServiceSignIn signIn)
     PortaqorBuilder Service(String name, ServiceSignIn signIn, ServiceLimits limits)
     PortaqorBuilder StampOriginator(String table, String? onCreate = null, String? onUpdate = null)
     PortaqorBuilder StartCheck<TCheck>()
+    PortaqorBuilder StartCheck<TCheck>(TimeSpan timeout)
     PortaqorBuilder State<TValue>(String name, String scope, TimeSpan expiresAfter)
     PortaqorBuilder Webhook<TPayload>(String type)
+    PortaqorBuilder WithoutReplay()
     ScheduleBuilder Schedule(String name, String cron, String timeZone)
     ScopeBuilder Scope(String name)
     ServiceBuilder Service(String name)
     StateBuilder State<TValue>(String name, String scope, Boolean durable = True)
+    StateBuilder State<TValue>(String name, String scope, StateOptions options)
     StateBuilder State<TValue>(String name, String scope, TimeSpan expiresAfter, Boolean durable)
 abstract class Portaqor.PortaqorContext
     new()
@@ -583,6 +672,9 @@ sealed class Portaqor.RuleAdvice : IEquatable<RuleAdvice>
     new(String Rule, AdviceOutcome Outcome, Privilege MissingPrivilege, String? Reason)
 abstract class Portaqor.RuleBuilder<TSelf>
     TSelf Allow(Rule rule)
+    TSelf FailureDisclosure(FailureDisclosure value)
+    TSelf InspectFiles(FileInspection inspection)
+    TSelf LimitAuditNotes(Int32 maxNotes, Int32 maxCharacters = 500)
     TSelf Limits(Int32? bodyKb = null, Int32? perMinute = null)
     TSelf MaxDecisionAge(TimeSpan age)
     TSelf OnSites(String[] sites)
@@ -601,11 +693,16 @@ sealed class Portaqor.ScheduleRun : IEquatable<ScheduleRun>
 sealed class Portaqor.ScopeBuilder
     ScopeBuilder Allow(Rule rule)
     ScopeBuilder Conversations<TMessage>(Int32 keep, TimeSpan idle)
+    ScopeBuilder Conversations<TMessage>(Int32 keep, TimeSpan idle, ConversationOptions options)
+    ScopeBuilder Conversations<TMessage>(Int32 keep, TimeSpan idle, Func<ConversationAddress, ConversationOptions?> choose)
     ScopeBuilder Details<TDetails>()
+    ScopeBuilder Details<TDetails>(Boolean announceChanges, Int32 maxBytes = 1024)
     ScopeBuilder LeaveAfter(TimeSpan time)
     ScopeBuilder MaxDecisionAge(TimeSpan time)
+    ScopeBuilder MaxRecordAge(TimeSpan age)
     ScopeBuilder OnRecord(String table)
     ScopeBuilder OnSites(String[] sites)
+    ScopeBuilder PollPresenceFor(TimeSpan foreground, TimeSpan hidden)
     ScopeBuilder RecheckEvery(TimeSpan time)
     ScopeBuilder RequiresAlso(Privilege privileges)
     ScopeBuilder SharedWith(String[] sites)
@@ -617,19 +714,31 @@ struct Portaqor.ScopeKey : IEquatable<ScopeKey>
     new(String value)
 static class Portaqor.ServiceAnswer
     static HttpResponseMessage EnsureAccepted(HttpResponseMessage response, String action)
+    static HttpResponseMessage EnsureAccepted(HttpResponseMessage response, String action, Func<HttpStatusCode, ServiceFailure> classify)
 sealed class Portaqor.ServiceBuilder
     ServiceBuilder Asks(String[] paths)
     ServiceBuilder Changes(String[] paths)
+enum Portaqor.ServiceFailure
+    Counted = 3
+    Default = 0
+    Permanent = 1
+    Temporary = 2
 sealed class Portaqor.ServiceLimits : IEquatable<ServiceLimits>
+    Boolean? LogCalls { get; init; }
+    Boolean? RefreshOnUnauthorized { get; init; }
     Int32? MaxParallel { get; init; }
     Int32? MaxResponseMb { get; init; }
+    Int32? MaxRetries { get; init; }
     TimeSpan? Timeout { get; init; }
+    TimeSpan? TokenReuse { get; init; }
+    TimeSpan? TokenTimeout { get; init; }
     new()
 static class Portaqor.ServiceRequests
     static HttpRequestMessage HasEffect(HttpRequestMessage request)
 sealed class Portaqor.ServiceSignIn
     static ServiceSignIn ApiKey(String header)
     static ServiceSignIn ClientCredentials()
+    static ServiceSignIn FromSettings(ConfiguredSignIn allowed, ConfiguredSignIn[] also)
     static ServiceSignIn FromSettings(String? keyHeader = null)
     static ServiceSignIn Handler<THandler>()
     static ServiceSignIn ManagedIdentity()
@@ -654,6 +763,21 @@ sealed class Portaqor.StartCheckReport
     new()
 sealed class Portaqor.StateBuilder
     StateBuilder EndsWithPresence()
+sealed class Portaqor.StateOptions : IEquatable<StateOptions>
+    Boolean AllowRoleAudience { get; init; }
+    Boolean AnnounceChanges { get; init; }
+    Boolean Durable { get; init; }
+    Boolean EndsWithPresence { get; init; }
+    Boolean IncludeAuthor { get; init; }
+    Boolean RequireAudience { get; init; }
+    Int32 MaxKept { get; init; }
+    Int32 MaxValueBytes { get; init; }
+    TimeSpan ExpiresAfter { get; init; }
+    new()
+struct Portaqor.StateWriteOptions : IEquatable<StateWriteOptions>
+    LiveAudience? Audience { get; init; }
+    TimeSpan ExpiresAfter { get; init; }
+    new(TimeSpan ExpiresAfter, LiveAudience? Audience = null)
 sealed class Portaqor.StepContext : IEquatable<StepContext>
     String IdempotencyKey { get; init; }
     new(String IdempotencyKey)
@@ -668,6 +792,8 @@ class Portaqor.WorkContext : PortaqorContext
     virtual Int32 Attempt { get; }
     virtual JobStop StopReason { get; }
     virtual Task StepAsync(String name, Func<StepContext, CancellationToken, Task> run, CancellationToken cancellationToken)
+    virtual Task<TValue> StartOnceAsync<TValue>(String name, Func<StepContext, CancellationToken, Task<TValue>> start, Func<StepContext, CancellationToken, Task<TValue?>> confirm, Backoff every, TimeSpan confirmFor, CancellationToken cancellationToken)
+    virtual Task<TValue> StartOnceAsync<TValue>(String name, Func<StepContext, CancellationToken, Task<TValue>> start, Func<StepContext, CancellationToken, Task<TValue?>> confirm, Backoff every, TimeSpan confirmFor, CancellationToken cancellationToken)
     virtual Task<TValue> StartOnceAsync<TValue>(String name, Func<StepContext, CancellationToken, Task<TValue>> start, Func<StepContext, CancellationToken, Task<TValue?>> confirm, TimeSpan confirmFor, CancellationToken cancellationToken)
     virtual Task<TValue> StartOnceAsync<TValue>(String name, Func<StepContext, CancellationToken, Task<TValue>> start, Func<StepContext, CancellationToken, Task<TValue?>> confirm, TimeSpan confirmFor, CancellationToken cancellationToken)
     virtual Task<TValue?> StepAsync<TValue>(String name, Func<StepContext, CancellationToken, Task<TValue?>> run, CancellationToken cancellationToken)
@@ -752,6 +878,7 @@ sealed class Portaqor.Testing.EngineDouble : IAsyncDisposable
     ValueTask DisposeAsync()
     Void Advance(TimeSpan time)
     Void SetContact(Guid id, IReadOnlyDictionary<String, Object?> columns)
+    Void SetContact(Guid id, IReadOnlyDictionary<String, Object?> columns, Boolean active)
     Void SetState<TValue>(String name, ScopeKey key, String entry, TValue value, Originator? owner = null)
     Void SetViewers(String scope, ScopeKey key, Guid[] contacts)
     Void SetViewers<TDetails>(String scope, ScopeKey key, PresentContact<TDetails>[] contacts)
@@ -820,6 +947,7 @@ sealed class Portaqor.Testing.FakePortal : IAsyncDisposable
     PortalKey Key { get; }
     PortalKey Rotate()
     PortalToken Create(PortalContact contact, String nonce = )
+    RequestCapture<ReceivedRequest> Capture { get; set; }
     String ClientId { get; }
     String Issuer { get; }
     String SignIn(PortalContact contact)
@@ -832,6 +960,7 @@ sealed class Portaqor.Testing.FakePortal : IAsyncDisposable
     Uri TokenUrl { get; }
     Uri Url { get; }
     ValueTask DisposeAsync()
+    Void ClearRequests()
     Void SignOutAll()
     new(String clientId = portal-client, String? issuer = null)
 sealed class Portaqor.Testing.FakeService : IAsyncDisposable
@@ -841,12 +970,14 @@ sealed class Portaqor.Testing.FakeService : IAsyncDisposable
     Int32 Effects { get; }
     Int32 TokenLifetime { get; set; }
     Int32 TokensIssued { get; }
+    RequestCapture<ReceivedRequest> Capture { get; set; }
     Uri TokenUrl { get; }
     Uri Url { get; }
     ValueTask DisposeAsync()
     ValueTuple<String, String>? ApiKey { get; set; }
     ValueTuple<String, String>? Basic { get; set; }
     ValueTuple<String, String>? Client { get; set; }
+    Void ClearRequests()
     Void RevokeTokens()
     static Task<FakeService> StartAsync()
 sealed class Portaqor.Testing.Fault
@@ -1017,9 +1148,17 @@ sealed class Portaqor.Testing.PortaqorTestOptions : IEquatable<PortaqorTestOptio
     Action<FakeDataverse, PowerPagesSite> Prepare { get; init; }
     Action<IServiceCollection> Services { get; init; }
     Action<WebApplication> Map { get; init; }
+    Boolean ClearAccessOnChange { get; init; }
+    Boolean UseDatabaseTemplate { get; init; }
     DataModel DataModel { get; init; }
     IReadOnlyDictionary<String, String?> Settings { get; init; }
+    Int32 LogLimit { get; init; }
+    LogLevel MinimumLogLevel { get; init; }
+    RequestCapture<DataverseRequest> DataverseRequests { get; init; }
+    RequestCapture<ReceivedRequest> PortalRequests { get; init; }
     String? Postgres { get; init; }
+    TimeSpan EventTimeout { get; init; }
+    TimeSpan StartupTimeout { get; init; }
     new()
 sealed class Portaqor.Testing.PowerPagesSite
     DataModel Model { get; }
@@ -1073,6 +1212,10 @@ sealed class Portaqor.Testing.Reply
     static Reply SlowBody(Int32 chunks, Int32 size, TimeSpan pause)
     static Reply Status(Int32 status, String body = , String contentType = text/plain, ValueTuple<String, String>[] headers)
     static Reply Until(Task task)
+sealed class Portaqor.Testing.RequestCapture<T> : IEquatable<RequestCapture<T>>
+    Func<T?, Boolean>? Include { get; init; }
+    Int32 Limit { get; init; }
+    new()
 sealed class Portaqor.Testing.RequestLog
     IReadOnlyList<DataverseRequest> All { get; }
     IReadOnlyList<DataverseRequest> For(String table)
@@ -1080,6 +1223,7 @@ sealed class Portaqor.Testing.RequestLog
     IReadOnlyList<DataverseRequest> Take()
     IReadOnlyList<DataverseRequest> Writes { get; }
     Int32 Count { get; }
+    RequestCapture<DataverseRequest> Capture { get; set; }
     Task<Int32> CountDuringAsync(Func<Task> action)
     Void Clear()
     new()
@@ -1109,6 +1253,7 @@ sealed class Portaqor.Testing.SecurityRole
     SecurityRole Revoke(String[] privileges)
     String Name { get; }
 sealed class Portaqor.Testing.SentMessage : IEquatable<SentMessage>
+    Boolean Replay { get; init; }
     Guid? ContactId { get; init; }
     LiveAudience? Audience { get; init; }
     Object? Message { get; init; }
@@ -1124,6 +1269,7 @@ enum Portaqor.Testing.SentTo
     Others = 1
     Scope = 0
     Self = 2
+    SignedIn = 6
 sealed class Portaqor.Testing.ServiceLimits
     Int32 AddressLength { get; set; }
     Int32 BatchAddressLength { get; set; }
