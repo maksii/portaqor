@@ -250,10 +250,9 @@ scopes as soon as the user switches tabs. Pass these options to `createClient`.
 
 ```js
 const options = {
-  shareUserId: false,
+  tabSyncUserId: false,
   queueStorage: false,
   hiddenAfter: 0,
-  keepPresenceWhenHidden: false,
   presenceDetails: false,
   idleAfter: 300,
   jobKeepsActive: false,

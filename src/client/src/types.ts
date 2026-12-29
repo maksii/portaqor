@@ -9,8 +9,19 @@ export interface TabStorage {
   removeItem(key: string): void;
 }
 
+interface CallTiming {
+  /** Total seconds for all attempts, including sign-in and retry delays. Defaults to 60 except for uploads and download bodies. */
+  timeout?: number | undefined;
+  /** Optional seconds per attempt within the total deadline. A lost attempt may be retried. */
+  attemptTimeout?: number | undefined;
+  /** Seconds before onSlow runs. Defaults to 5. */
+  slowAfter?: number | undefined;
+  /** Called once if still waiting. False disables a client-wide callback on this call. */
+  onSlow?: false | (() => void) | undefined;
+}
+
 /** Settings of {@link createClient}. */
-export interface ClientOptions {
+export interface ClientOptions extends CallTiming {
   /** Address of Portaqor, for example `https://api.example.com`. */
   url: string;
   /** Name of this portal in Portaqor's configuration. */
@@ -24,10 +35,10 @@ export interface ClientOptions {
   tokenProvider?: ((request: TokenRequest) => Promise<string | null>) | undefined;
   /** Isolate sign-in checks and saved jobs for apps sharing one API, site and client ID. Use a stable, non-secret app name. */
   sessionScope?: string | undefined;
-  /** False sends anonymous session-change hints. Other tabs still recheck with their own provider. */
-  shareUserId?: boolean;
-  /** Withhold saved job names until this client has confirmed the signed-in user. */
-  hideJobNamesUntilSignIn?: boolean;
+  /** False sends anonymous session-change hints. Defaults to true. Other tabs still recheck with their own provider. */
+  tabSyncUserId?: boolean;
+  /** True allows listing previous job names before sign-in. Defaults to false. */
+  revealJobNamesBeforeSignIn?: boolean;
   /** False ignores input in same-origin frames when determining activity. */
   frameInput?: boolean;
   /** Seconds of inactivity before stopping token renewal. Defaults to 1800. */
@@ -38,7 +49,7 @@ export interface ClientOptions {
   hiddenAfter?: number;
   /** False suppresses setPresence for all views. Following a counted scope can still announce membership. */
   presenceDetails?: boolean;
-  /** False also pauses live updates in scopes that count the page as present. */
+  /** Keep counted visits open when hidden. Defaults to true unless hiddenAfter is zero. */
   keepPresenceWhenHidden?: boolean;
   /** Use only streams, only polls, or switch automatically (default). */
   liveTransport?: 'auto' | 'stream' | 'poll';
@@ -102,13 +113,11 @@ export interface TokenRequest {
 }
 
 /** Options of every call. */
-export interface CallOptions {
+export interface CallOptions extends CallTiming {
   /** Overrides the client's automatic retries for transient errors and in-progress requests. */
   retry?: boolean;
   /** Stops waiting for the call. Work that has reached the server may still be done. */
   signal?: AbortSignal | undefined;
-  /** Seconds without an answer after which the call is sent again. 60 by default, and no limit with a file. */
-  timeout?: number | undefined;
 }
 
 /** Row of a table in Dataverse. */

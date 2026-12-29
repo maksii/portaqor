@@ -94,3 +94,8 @@ function remaining(deadline?: Moment): number {
 export function pause(lost: number): number {
   return Math.random() * Math.min(times.reconnectMost, times.reconnect * 2 ** Math.max(0, lost - 1));
 }
+
+/** Spread reconnects over the allowed interval. */
+export function jitter(interval: number): number {
+  return interval * crypto.getRandomValues(new Uint32Array(1))[0]! / 0x100000000;
+}

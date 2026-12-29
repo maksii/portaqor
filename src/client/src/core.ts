@@ -19,7 +19,7 @@ export type {
 export { version } from './version.ts';
 
 /** The core keeps no tab data and does not claim active-tab notifications. */
-export type ClientOptions = Omit<Options, 'jobStorage' | 'queueStorage' | 'onQueueResult' | 'onStorageError' | 'hideJobNamesUntilSignIn'>;
+export type ClientOptions = Omit<Options, 'jobStorage' | 'queueStorage' | 'onQueueResult' | 'onStorageError' | 'revealJobNamesBeforeSignIn'>;
 export type Topics<TContract = unknown> = Omit<AllTopics<TContract>, 'notifications'>;
 
 export interface Client<TContract = {}> extends Pick<FullClient<TContract>,
@@ -31,7 +31,7 @@ export interface Client<TContract = {}> extends Pick<FullClient<TContract>,
 /** Operations, files, jobs, presence and live events without mounted views or persistent storage. */
 export function createClient<TContract extends ContractShape = {}>(options: ClientOptions): Client<TContract> {
   const full: Options = options;
-  if (full.jobStorage || full.queueStorage || full.onQueueResult || full.onStorageError || full.hideJobNamesUntilSignIn) {
+  if (full.jobStorage || full.queueStorage || full.onQueueResult || full.onStorageError || full.revealJobNamesBeforeSignIn) {
     throw invalid('Tab storage requires the full client.');
   }
   const client: Client = new BaseClient(options);

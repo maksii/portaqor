@@ -240,8 +240,9 @@ and `version`. For that host, use the [editor above](#mount-a-page-or-component)
 | `sessionScope` | Optional stable, nonempty name for [separate apps on one origin](#tabs-browsers-and-long-absences). Use a public name such as `case-editor` |
 | `jobStorage`, `onStorageError` | Optional tab storage for [named jobs](#resume-a-job), [drafts](#keep-a-draft) and [queued writes](#queue-a-write), and a callback if saving a job fails |
 | `queueStorage` | Storage for [queued writes](#queue-a-write). Inherits `jobStorage` unless you supply another accessor or `false` |
-| `hideJobNamesUntilSignIn` | `true` hides [job slot names](#resume-a-job) until this client confirms the current user |
-| `shareUserId` | `false` sends anonymous [session checks](#tabs-browsers-and-long-absences) to other tabs |
+| `revealJobNamesBeforeSignIn` | `true` reveals [job slot names](#resume-a-job) before sign-in. Defaults to `false` |
+| `tabSyncUserId` | `false` sends anonymous [session checks](#tabs-browsers-and-long-absences) to other tabs |
+| `timeout`, `attemptTimeout`, `slowAfter`, `onSlow` | Default deadlines and slow-response warning for calls. Each call may override them |
 | `retry` | `false` disables automatic retries of calls after a transient failure or an in-progress reply |
 | `frameInput`, `idleAfter`, `jobKeepsActive` | [Which activity keeps the page active](#tabs-browsers-and-long-absences) |
 | `hiddenAfter`, `keepPresenceWhenHidden` | [When to pause live updates](#tabs-browsers-and-long-absences) |
@@ -276,9 +277,24 @@ and `version`. For that host, use the [editor above](#mount-a-page-or-component)
   `unavailable`, `limited`, `in_progress` or an abort. After an answer an equal call runs again, so block the button while
   a call runs.
 - `run` returns `undefined` when the work is done but its result is not kept. Read the record again.
-- Aborting `signal` rejects the call with the signal's reason. The server may still finish the work. The default
-  `timeout` is 60 seconds for calls without an upload. Uploads have no timeout by default.
-- For a retry delay over 30 seconds, the call rejects and `error.retryAfter` gives the delay in seconds.
+- Aborting `signal` rejects the call with the signal's reason. The server may still finish the work. A `timeout` covers the
+  whole call in seconds, including sign-in, retries, waiting between attempts and file transfers. Its default
+  is 60 seconds. By default uploads have no deadline and downloads can finish once headers arrive.
+  Set an explicit `timeout` for a deadline on those transfers too. A timeout rejects with `network`.
+- Set `attemptTimeout` to retry a stalled attempt within the same total deadline. It includes the response
+  body. Leave it out to let each attempt use the remaining time. `retry: false` prevents automatic retries.
+- Pass `onSlow` to show a warning once while the call is still pending. It fires after `slowAfter` seconds
+  (default 5), including any retry delays. It sends nothing. Use `onSlow: false` to skip a client-wide
+  warning for one call. All three durations accept 0.001 to 2,147,483 seconds.
+
+  ```js
+  await client.run('order.save', order, {
+    timeout: 15, attemptTimeout: 6, slowAfter: 3,
+    onSlow: () => { status.textContent = 'Still saving…'; },
+  });
+  ```
+
+- For a retry delay over 30 seconds or longer than the remaining deadline, the call rejects and `error.retryAfter` gives the delay in seconds.
   Live subscriptions and automatic job reads wait for the full delay.
 - To continue the same work after a reload, pass `key: newKey()` and keep it.
 
@@ -488,9 +504,9 @@ instead. Lookup is possible while the server retains the request key, by default
 as `AbortSignal.timeout(600_000)`. To abandon recovery, call `forgetJob(name)`. This leaves any work on the server running.
 
 `client.rememberedJobs()` returns the names of the slots and sends nothing. Use it to decide whether to show a place for progress.
-By default, the names before sign-in can be those of an earlier user of the tab. With
-`hideJobNamesUntilSignIn: true`, a client with a `clientId` returns an empty list until it has confirmed
-the user. An explicit `resumeJob(name)` then confirms the user first, even for an empty slot.
+By default, a client with a `clientId` returns an empty list until it has confirmed the user. An explicit
+`resumeJob(name)` confirms the user first, even for an empty slot. With `revealJobNamesBeforeSignIn: true`,
+the names before sign-in can be those of an earlier user of the tab.
 The setting affects enumeration, keeps the ownership check mandatory and leaves the stored data readable
 by other scripts in the same origin. Omit `jobStorage` to keep job handles only in memory.
 
@@ -777,7 +793,7 @@ Pass job handles from the same client that follows them.
   idempotency key for that action. Automatic call sharing is local to the client. Named jobs in
   `sessionStorage` survive a reload in that tab. Avoid putting visitor keys into shared storage.
 - **Account changes.** Where available, `BroadcastChannel` carries a user ID or sign-out hint between
-  tabs on the same origin. Set `shareUserId: false` in every participating tab to send only an anonymous
+  tabs on the same origin. Set `tabSyncUserId: false` in every participating tab to send only an anonymous
   check request. Each newly signed-in tab can then trigger an extra token request in its siblings.
   Each tab still checks its own session. The client groups hints like named job slots.
   Give two independent apps with the same settings different `sessionScope` values. Keep the same name
@@ -786,7 +802,8 @@ Pass job handles from the same client that follows them.
 - **Opened in the background.** A page that starts hidden requests no token and no updates until the user first looks at it.
 - **Returning after sleep.** By default a hidden tab pauses live updates after 30 seconds unless it follows
   a scope with [presence](../../docs/guides/presence.md). Choose the delay in seconds with `hiddenAfter`.
-  Zero means immediately. Use `keepPresenceWhenHidden: false` to apply the delay even to counted scopes.
+  Zero pauses immediately, including counted scopes. Set `keepPresenceWhenHidden: true` to retain
+  those visits even at zero, or `false` to pause them after a positive delay.
   This can end a visit and its temporary data. A page freeze or
   `pagehide` pauses every tab immediately. On return from suspension the client checks the session and
   refreshes even with a valid event cursor. A mounted view cancels its old read and requests a fresh

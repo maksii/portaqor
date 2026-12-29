@@ -91,7 +91,7 @@ export interface Client<TContract = {}> extends EventTarget {
 
   /**
    * Names of the jobs that this tab remembers, also of starts that are not confirmed. Sends nothing, so before the first call the
-   * names can be those of an earlier user of the tab unless `hideJobNamesUntilSignIn` is set. `resumeJob` gives nobody a job of somebody else.
+   * names can be those of an earlier user of the tab only if `revealJobNamesBeforeSignIn` is true. `resumeJob` gives nobody a job of somebody else.
    */
   rememberedJobs(): string[];
 
@@ -140,15 +140,15 @@ export class PortaqorClient extends BaseClient {
   #notifications: Notifications | undefined;
 
   constructor(options: ClientOptions) {
-    const { clientId, queueStorage = options.jobStorage, hideJobNamesUntilSignIn = false } = options;
-    if (typeof hideJobNamesUntilSignIn !== 'boolean' ||
+    const { clientId, queueStorage = options.jobStorage, revealJobNamesBeforeSignIn = false } = options;
+    if (typeof revealJobNamesBeforeSignIn !== 'boolean' ||
         (queueStorage !== undefined && queueStorage !== false && typeof queueStorage !== 'function')) throw invalid('Invalid client options.');
     let connection!: Connection;
     const extra: Extensions = {};
     super(options, shared => { connection = shared; return extra; });
     this.#connection = connection;
     const { base } = connection;
-    this.#hideNames = hideJobNamesUntilSignIn;
+    this.#hideNames = !revealJobNamesBeforeSignIn;
     this.#queueStorage = queueStorage || undefined;
     extra.known = async user => {
       this.#saved.owner = user;

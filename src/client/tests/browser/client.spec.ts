@@ -397,3 +397,21 @@ test('a page may ignore same-origin frame input and set its own idle threshold',
   expect(await page.evaluate(() => portaqor.run('read'))).toBe(true);
   expect(portal.problems).toEqual([]);
 });
+
+test('a hung operation warns after five seconds and ends after one minute without resending', async ({ page, portal }) => {
+  portal.fake.operations['order.hang'] = () => ({ hang: true });
+  await page.clock.install();
+  await portal.open(clientPage(''));
+  await page.evaluate(() => {
+    const { log } = window as unknown as { log: string[] };
+    void portaqor.run('order.hang', {}, { onSlow: () => log.push('slow') })
+      .catch(error => log.push(error.code));
+  });
+  await expect.poll(() => portal.fake.calls.length).toBe(1);
+  await page.clock.fastForward(5_000);
+  expect(await readLog(page)).toEqual(['slow']);
+  await page.clock.fastForward(55_000);
+  await expect.poll(() => readLog(page)).toEqual(['slow', 'network']);
+  expect(portal.fake.calls).toHaveLength(1);
+  expect(portal.problems).toEqual([]);
+});

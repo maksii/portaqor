@@ -55,7 +55,8 @@ const portaqor = createClient({ url: 'https://api.example.com', site: 'customers
 const app = createClient({
   url: 'https://api.example.com', site: 'customers', clientId: 'portaqor', sessionScope: 'account-editor',
   tokenProvider: ({ clientId, signal, forceRefresh }) => tokenForPortal({ clientId, signal, forceRefresh }),
-  jobStorage: () => compatible, queueStorage: false, hideJobNamesUntilSignIn: true, shareUserId: false,
+  jobStorage: () => compatible, queueStorage: false, revealJobNamesBeforeSignIn: false, tabSyncUserId: false,
+  timeout: 15, attemptTimeout: 4, slowAfter: 2, onSlow: () => {},
   frameInput: false, idleAfter: 600, jobKeepsActive: false, hiddenAfter: 0, keepPresenceWhenHidden: false,
   liveTransport: 'poll', pollInterval: 5, hiddenPollInterval: 20, presenceDetails: false, retry: false,
 });
