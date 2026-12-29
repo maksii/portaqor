@@ -111,6 +111,31 @@ public class EndedJobContext : WorkContext
     }
 }
 
+/// <summary>Which ends the starting contact hears about, how they hear about them and what they learn.</summary>
+public sealed record JobNoticeOptions
+{
+    /// <summary>A direct message of type <see cref="JobEnded"/>. Default <c>job.ended</c>. Register it first to set its lifetime.</summary>
+    public string MessageName { get; init; } = JobEnded.MessageName;
+
+    /// <summary>All jobs using this message name must agree on delivery. Default one active tab.</summary>
+    public LiveDelivery Delivery { get; init; } = LiveDelivery.OneActiveTab;
+
+    /// <summary>Send only for these outcomes. Null includes every end.</summary>
+    public IReadOnlyList<JobEnd>? Outcomes { get; init; }
+
+    /// <summary>Include the failure code when available. Default true.</summary>
+    public bool IncludeCode { get; init; } = true;
+
+    /// <summary>Include the reason when available. Default true.</summary>
+    public bool IncludeReason { get; init; } = true;
+
+    /// <summary>Include the record reference when available. Default true.</summary>
+    public bool IncludeRecord { get; init; } = true;
+
+    internal JobEnded Create(Guid id, string type, string state, string? code, string? reason, RowReference? record) =>
+        new(id, type, state, IncludeCode ? code : null, IncludeReason ? reason : null, IncludeRecord ? record : null);
+}
+
 /// <summary>The message of <c>NotifyStarter</c>. It says that a job has ended and holds neither its input nor its result.</summary>
 /// <param name="JobId">ID of the job.</param>
 /// <param name="Type">Name of the job type.</param>

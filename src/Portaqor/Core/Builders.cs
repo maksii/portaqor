@@ -488,6 +488,47 @@ public sealed class JobBuilder<TContext, TInput, TResult> : CallBuilder<JobBuild
         return this;
     }
 
+    /// <summary>Pauses after ordinary failures, one per retry. The last repeats. An explicit RetryAfter still takes precedence.</summary>
+    /// <param name="delays">One or more pauses from 100 milliseconds to one day. Default 10 seconds, 30 seconds, 2 minutes and 10 minutes.</param>
+    /// <param name="jitter">Random variation as a fraction of each pause, from zero up to but excluding one. Default 0.2.</param>
+    public JobBuilder<TContext, TInput, TResult> RetryDelays(IReadOnlyList<TimeSpan> delays, double jitter = 0.2)
+    {
+        Draft.Once(nameof(RetryDelays)).Retry = Schedule(nameof(RetryDelays), delays, jitter);
+        return this;
+    }
+
+    /// <summary>Attempts for the end handler and starter notice together. The first worker to claim the work sets this limit. Default ten.</summary>
+    public JobBuilder<TContext, TInput, TResult> EndAttempts(int count)
+    {
+        Draft.Once(nameof(EndAttempts)).EndAttempts = count;
+        return this;
+    }
+
+    /// <summary>Pauses for the separate job that runs the end handler and starter notice. Same defaults and limits as <see cref="RetryDelays"/>.</summary>
+    public JobBuilder<TContext, TInput, TResult> EndRetryDelays(IReadOnlyList<TimeSpan> delays, double jitter = 0.2)
+    {
+        Draft.Once(nameof(EndRetryDelays)).EndRetry = Schedule(nameof(EndRetryDelays), delays, jitter);
+        return this;
+    }
+
+    /// <summary>Time per attempt and concurrency per site of the separate job that runs the end handler and starter notice. Default ten minutes and the general limits.</summary>
+    public JobBuilder<TContext, TInput, TResult> EndLimits(TimeSpan timeLimit, int? runningPerSite = null)
+    {
+        Draft.Once(nameof(EndLimits)).EndTimeLimit = timeLimit;
+        Draft.EndAtMost = runningPerSite;
+        return this;
+    }
+
+    private RetrySchedule Schedule(string setting, IReadOnlyList<TimeSpan> delays, double jitter)
+    {
+        ArgumentNullException.ThrowIfNull(delays);
+        var copy = delays.ToArray();
+        if (copy.Length == 0 || copy.Any(delay => delay < TimeSpan.FromMilliseconds(100) || delay > TimeSpan.FromDays(1)))
+            Draft.Problems.Add($"{setting} needs one or more delays between 100 milliseconds and one day.");
+        if (!(jitter >= 0 && jitter < 1)) Draft.Problems.Add($"{setting} needs jitter from zero up to but excluding one.");
+        return new RetrySchedule(copy, jitter);
+    }
+
     /// <summary>
     /// How many of these jobs may run at once for one site, over all instances. Use it to protect a slow system. Default: only the
     /// general limits.
@@ -550,7 +591,7 @@ public sealed class JobBuilder<TContext, TInput, TResult> : CallBuilder<JobBuild
         return OnEnded(static (context, input, cancellationToken) => context.Call.Services.GetRequiredService<THandler>().EndedAsync(context, input, cancellationToken));
     }
 
-    /// <inheritdoc cref="OnEnded{THandler}"/>
+    /// <inheritdoc cref="OnEnded{THandler}()"/>
     public JobBuilder<TContext, TInput, TResult> OnEnded(Func<EndedJobContext, TInput, CancellationToken, Task> handler)
     {
         ArgumentNullException.ThrowIfNull(handler);
@@ -558,22 +599,50 @@ public sealed class JobBuilder<TContext, TInput, TResult> : CallBuilder<JobBuild
         return this;
     }
 
+    /// <summary>Runs the handler only after the selected outcomes.</summary>
+    public JobBuilder<TContext, TInput, TResult> OnEnded<THandler>(IReadOnlyList<JobEnd> outcomes) where THandler : class, IJobEndHandler<TInput>
+    {
+        Draft.EndOutcomes = Outcomes(nameof(OnEnded), outcomes);
+        return OnEnded<THandler>();
+    }
+
+    /// <summary>Runs the handler only after the selected outcomes.</summary>
+    public JobBuilder<TContext, TInput, TResult> OnEnded(IReadOnlyList<JobEnd> outcomes, Func<EndedJobContext, TInput, CancellationToken, Task> handler)
+    {
+        Draft.EndOutcomes = Outcomes(nameof(OnEnded), outcomes);
+        return OnEnded(handler);
+    }
+
+    private JobEnd[] Outcomes(string setting, IReadOnlyList<JobEnd> outcomes)
+    {
+        ArgumentNullException.ThrowIfNull(outcomes);
+        var copy = outcomes.ToArray();
+        if (copy.Length == 0 || copy.Any(outcome => !Enum.IsDefined(outcome))) Draft.Problems.Add($"{setting} needs one or more known outcomes.");
+        return copy;
+    }
+
     /// <summary>
     /// Sends the message <c>job.ended</c> with a <see cref="JobEnded"/> to the contact who started the job, once for every end, also when no page follows
     /// the job. Visitors and systems get none.
     /// </summary>
-    /// <param name="delivery">To one active tab, stored until a page confirms it, or to all open tabs. The same for all jobs of the host.</param>
-    public JobBuilder<TContext, TInput, TResult> NotifyStarter(LiveDelivery delivery = LiveDelivery.OneActiveTab)
+    /// <param name="delivery">To one active tab, stored until a page confirms it, or to all open tabs. The same for all jobs using this message name.</param>
+    public JobBuilder<TContext, TInput, TResult> NotifyStarter(LiveDelivery delivery = LiveDelivery.OneActiveTab) =>
+        NotifyStarter(new JobNoticeOptions { Delivery = delivery });
+
+    /// <summary>Sends a direct message to the starting contact on the selected outcomes. Visitors and systems get none.</summary>
+    public JobBuilder<TContext, TInput, TResult> NotifyStarter(JobNoticeOptions options)
     {
-        Draft.Once(nameof(NotifyStarter)).NotifiesStarter = true;
-        if (Draft.Owner.Messages.Find(message => message.Name == JobEnded.MessageName && message.Type == typeof(JobEnded)) is { Type: not null } known)
+        ArgumentNullException.ThrowIfNull(options);
+        ArgumentException.ThrowIfNullOrWhiteSpace(options.MessageName);
+        Draft.Once(nameof(NotifyStarter)).Notice = options.Outcomes is { } selected ? options with { Outcomes = Outcomes(nameof(NotifyStarter), selected) } : options;
+        if (Draft.Owner.Messages.Find(message => message.Name == options.MessageName && message.Type == typeof(JobEnded)) is { Type: not null } known)
         {
-            if (known.IsBroadcast || known.Scopes.Length > 0) Draft.Problems.Add("NotifyStarter requires job.ended to be a direct message.");
-            if (known.Delivery != delivery) Draft.Problems.Add("NotifyStarter must have the same delivery for all jobs.");
+            if (known.IsBroadcast || known.Scopes.Length > 0) Draft.Problems.Add($"NotifyStarter requires {options.MessageName} to be a direct message.");
+            if (known.Delivery != options.Delivery) Draft.Problems.Add($"NotifyStarter needs the same delivery for all jobs using {options.MessageName}.");
         }
         else
         {
-            Draft.Owner.Message<JobEnded>(JobEnded.MessageName, delivery);
+            Draft.Owner.Message<JobEnded>(options.MessageName, options.Delivery);
         }
 
         return this;

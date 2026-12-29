@@ -40,7 +40,7 @@ internal static class EngineSql
     /// <summary>
     /// $1 free slots, $2 instance, $3 environments, $4 sites, $5 most running for each site, $6 types, $7 lowest and $8 highest version, $9 most running
     /// for each site and type, $10 most running for a contact, $11 most running public jobs of a site, $12 lease, $13 most running for systems,
-    /// $14 most running for one source, $15 most running for systems on one site.
+    /// $14 most running for one source, $15 most running for systems on one site, $16 end-work attempt limits by type for the first claim.
     /// </summary>
     /// <remarks>
     /// <c>lane</c> jumps through the index of the queue, one step for each site, public or not, type and version. So neither thousands of waiting jobs of one
@@ -194,6 +194,8 @@ internal static class EngineSql
         claimed AS (
             UPDATE portaqor.job j
                SET state = 'running', attempt = j.attempt + 1, worker_id = $2,
+                   max_failures = CASE WHEN j.ends IS NOT NULL AND j.attempt = 0 THEN coalesce(($16::jsonb ->> j.job_type)::int, j.max_failures)
+                                       ELSE j.max_failures END,
                    lease_until = clock_timestamp() + $12,
                    started_at = coalesce(j.started_at, clock_timestamp()), revision = j.revision + 1
               FROM locked l
@@ -223,7 +225,7 @@ internal static class EngineSql
 
     /// <summary>
     /// While the deployment is paused: only what staff released, oldest first, without limits. $1 free slots, $2 instance, $3 types, $4 lowest and $5 highest
-    /// version, $6 lease.
+    /// version, $6 lease, $7 end-work attempt limits by type for the first claim.
     /// </summary>
     public const string ClaimPaused = $"""
         WITH {Held}, ready AS (
@@ -240,6 +242,8 @@ internal static class EngineSql
         ), claimed AS (
             UPDATE portaqor.job j
                SET state = 'running', attempt = j.attempt + 1, worker_id = $2,
+                   max_failures = CASE WHEN j.ends IS NOT NULL AND j.attempt = 0 THEN coalesce(($7::jsonb ->> j.job_type)::int, j.max_failures)
+                                       ELSE j.max_failures END,
                    lease_until = clock_timestamp() + $6,
                    started_at = coalesce(j.started_at, clock_timestamp()), revision = j.revision + 1
               FROM locked l

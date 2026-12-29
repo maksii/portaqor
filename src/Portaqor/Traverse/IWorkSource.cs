@@ -27,6 +27,9 @@ internal sealed record WorkType
     /// <summary>Sets <see cref="CallState.Definition"/>. Only for a consumer's job.</summary>
     public Definitions.JobDefinition? Definition { get; init; }
 
+    /// <summary>Override the trigger's default only on the first claim of work after an end.</summary>
+    public int? EndAttempts { get; init; }
+
     /// <summary>Running at once for each site. Null: no limit of its own.</summary>
     public int? AtMostPerSite { get; init; }
 
@@ -38,13 +41,17 @@ internal sealed record WorkType
     /// <summary>
     /// Waiting times between attempts, before the random part of <see cref="Jitter"/>. The last one repeats. Default: 10 s, 30 s, 2 min, 10 min.
     /// </summary>
-    public IReadOnlyList<TimeSpan> Delays { get; init; } =
+    public IReadOnlyList<TimeSpan> Delays { get; init; } = DefaultDelays;
+
+    internal static IReadOnlyList<TimeSpan> DefaultDelays { get; } =
         [TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(30), TimeSpan.FromMinutes(2), TimeSpan.FromMinutes(10)];
 
     /// <summary>
     /// Random part of each waiting time: 0.2 is 20% more or less. An outgoing webhook has none, because its last attempt must come before 72 hours.
     /// </summary>
-    public double Jitter { get; init; } = 0.2;
+    public double Jitter { get; init; } = DefaultJitter;
+
+    internal const double DefaultJitter = 0.2;
 
     /// <summary>
     /// Runs one attempt. The call has originator, sites, reference, information, event ID and run, inside its own DI scope and log
@@ -116,7 +123,7 @@ internal interface IJobRun
     /// <summary>As <see cref="WorkContext"/> describes it. <c>confirm</c> says whether it found the work, and what.</summary>
     Task<TValue> StartOnceAsync<TValue>(
         string name, Func<StepContext, CancellationToken, Task<TValue>> start, Func<StepContext, CancellationToken, Task<(bool IsFound, TValue Value)>> confirm,
-        TimeSpan confirmFor, CancellationToken cancellationToken);
+        Backoff every, TimeSpan confirmFor, CancellationToken cancellationToken);
 
     /// <summary>As <see cref="JobContext"/> describes it. <c>none</c> is stored as the result when the deadline has passed.</summary>
     Task<TValue> PollAsync<TValue>(

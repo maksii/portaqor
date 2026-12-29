@@ -214,7 +214,11 @@ Workers can run your handler more than once. After a restart, retry or wait, exe
 - Throw `PortaqorException.InvalidField` or `InvalidFields` when a field of the input is wrong. The job ends, and the page
   shows the messages of `end.fields` beside its fields.
 
-See [how an attempt ends](../contracts.md#how-an-attempt-ends) for retry delays and failures.
+Set the number of attempts with `.Attempts(3)` and the pauses with
+`.RetryDelays([TimeSpan.FromSeconds(15), TimeSpan.FromMinutes(2)], jitter: 0.1)`.
+The last pause repeats if there are more retries. The worker varies these times by up to 10% either way.
+Use zero for fixed pauses. A handler's explicit `RetryAfter` takes precedence. Outages and lost leases
+have [their own rules](../contracts.md#how-an-attempt-ends).
 
 ### A job that closes its record
 
@@ -266,7 +270,7 @@ p.Job<ShipOrder, Shipment>("order.ship")
                 return (await answer.Content.ReadFromJsonAsync<Shipment>(stop))!.Number;
             },
             confirm: async (_, stop) => (await carrier.GetFromJsonAsync<Shipment[]>($"shipments?order={input.OrderId}", stop))!.FirstOrDefault()?.Number,
-            confirmFor: TimeSpan.FromSeconds(30), cancel);
+            every: Backoff.Every(TimeSpan.FromSeconds(5)), confirmFor: TimeSpan.FromSeconds(30), cancel);
 
         var sent = await context.PollAsync(
             "sent",
@@ -283,6 +287,7 @@ public sealed record Shipment(string Number, bool IsSent);
 it, at least once and until `confirmFor` has passed since the start. What it finds is the result of the step. When it finds nothing, the job fails with
 the code `outcome_unknown` and is not repeated. [Retry](#retry-or-submit-again) then only looks again, and a fresh job starts the work anew.
 
+- Set `every` separately for each step. Omit it for a first pause of one second that doubles up to ten seconds. The first check is immediate.
 - Do one thing in `start`. It runs again only after a failure before anything was sent. Portaqor knows that for `context.Service` and Dataverse, for
   example when no connection was possible. Say it yourself with `NothingHappened` of `PortaqorException`, for example after an answer such as "too busy".
 - When `start` throws `PermanentJobException`, or `PortaqorException` with `Invalid` or `Denied`, your code has understood the answer and the job ends.
@@ -331,7 +336,7 @@ public sealed class ReleaseCopy : IJobEndHandler<CopyOrder>
 
 - At startup a worker waits until PostgreSQL has registered its hooks and notices. A cancellation sent directly to the API before then
   can return `unavailable`. Try again when the service is ready.
-- Portaqor queues the hook when the job ends. It runs as a job of its own, `ended:order.copy` on the staff page, with up to 10 attempts. Like every job
+- Portaqor queues the hook when the job ends. It runs as a job of its own, `ended:order.copy` on the staff page, with up to 10 attempts by default. Like every job
   it can run again after an interruption, so put changes into steps.
 - `Outcome`, `Code` and `Reason` say how the job ended, and `TryGetStep` reads the steps that it had finished. `MayHaveStarted` is true for a step of
   `StartOnceAsync` whose work may exist in the other system.
@@ -347,6 +352,41 @@ code, reason and record, but no input or result. One active tab gets it; pass `L
 receives it with `follow({ notifications: ['job.ended'] }, { onMessage })`, and `message.data` is `{ jobId, type, state, code, reason, record }`, in which
 `code`, `reason` and `record` can be null and `record` is `{ table, id }`. See
 [messages to contacts](../contracts.md#live-updates).
+
+Choose outcomes independently. For example, `.OnEnded<ReleaseCopy>([JobEnd.Failed, JobEnd.Cancelled, JobEnd.Denied])`
+runs the cleanup only for those ends. A delegate takes the outcomes first, as in
+`.OnEnded([JobEnd.Cancelled], UndoAsync)`. Leave out the list to run after every end.
+
+For a sensitive export, send a direct message only after success, with no record reference or failure details.
+Use a distinct name to choose delivery and lifetime independently of `job.ended`. Register the direct message
+before the job if you want to set its lifetime.
+
+```csharp
+p.Message<JobEnded>("export.ready", LiveDelivery.OneActiveTab).KeptFor(TimeSpan.FromMinutes(15));
+p.Job<None, None>("report.export")
+    .WithoutRecord("Personal report")
+    .Allow(Rule.SignedIn())
+    .StartableByPages()
+    .NotifyStarter(new JobNoticeOptions
+    {
+        MessageName = "export.ready",
+        Outcomes = [JobEnd.Succeeded],
+        IncludeCode = false,
+        IncludeReason = false,
+        IncludeRecord = false,
+    })
+    .EndAttempts(3)
+    .EndLimits(TimeSpan.FromMinutes(2), runningPerSite: 1)
+    .EndRetryDelays([TimeSpan.FromMinutes(1)], jitter: 0)
+    .Handle((_, _, _) => Task.FromResult(None.Value));
+```
+
+All jobs that share a message name must use the same delivery. Only the starting contact can get the notice.
+Excluding a field makes it null in the message. It does not change the job state visible to authorized viewers.
+The separate job that sends the notice and runs the hook shares one attempt limit, time limit and retry schedule.
+The first worker to claim it saves the attempt limit, so later workers keep it even after a worker loss.
+During an upgrade, an older worker that claims first uses ten. Finish upgrading workers before relying on new
+filters or field choices.
 
 ## Show a running job to others
 

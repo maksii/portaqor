@@ -1,10 +1,12 @@
 using System.Diagnostics;
 using System.Diagnostics.Metrics;
+using System.Text.Json;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Npgsql;
 using Portaqor.Calls;
 using Portaqor.Configuration;
+using Portaqor.Definitions;
 using Portaqor.Echo;
 using Portaqor.Hosting;
 using Portaqor.Scry;
@@ -35,6 +37,11 @@ internal sealed partial class JobEngine(
     private readonly TimeProvider _time = services.Time;
     private readonly Dictionary<(string Environment, string Site), long> _unknown = [];
     private readonly EngineTimes _times = services.Times;
+
+    // A compact override map, serialized once. Jobs without an override keep the limit they were queued with.
+    private readonly byte[] _endAttempts = JsonSerializer.SerializeToUtf8Bytes(
+        catalog.Types.Values.Where(type => type.EndAttempts is not null).ToDictionary(type => type.Name, type => type.EndAttempts), PortaqorJson.Plain);
+
     private readonly WorkerSettings _workers = services.Settings.Workers;
     private readonly bool _isPaused = services.Settings.Paused;
     private readonly Lock _lock = new();
@@ -215,7 +222,7 @@ internal sealed partial class JobEngine(
             parameters =
             [
                 DbValue.Of(free), DbValue.Of(instance.Id), DbValue.Of(types.Select(type => type.Name)), DbValue.Of(types.Select(type => type.OldestVersion)),
-                DbValue.Of(types.Select(type => type.Version)), DbValue.Of(_times.Lease),
+                DbValue.Of(types.Select(type => type.Version)), DbValue.Of(_times.Lease), DbValue.Json(_endAttempts),
             ];
         }
         else
@@ -236,7 +243,7 @@ internal sealed partial class JobEngine(
                 DbValue.Of(open.Select(_ => share)), DbValue.Of(types.Select(type => type.Name)), DbValue.Of(types.Select(type => type.OldestVersion)),
                 DbValue.Of(types.Select(type => type.Version)), DbValue.Of(types.Select(type => type.AtMostPerSite ?? int.MaxValue)),
                 DbValue.Of(_workers.RunningPerContact), DbValue.Of(_workers.RunningPublicPerSite), DbValue.Of(_times.Lease),
-                DbValue.Of(mostForSystems), DbValue.Of(mostForSource), DbValue.Of(mostForSystemsOfSite),
+                DbValue.Of(mostForSystems), DbValue.Of(mostForSource), DbValue.Of(mostForSystemsOfSite), DbValue.Json(_endAttempts),
             ];
         }
 

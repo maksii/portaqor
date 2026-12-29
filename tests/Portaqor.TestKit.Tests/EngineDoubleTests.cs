@@ -384,6 +384,47 @@ public sealed class EngineDoubleTests
     }
 
     [Fact]
+    public async Task A_lost_worker_can_use_up_the_last_attempt_of_an_end_handler()
+    {
+        await using var engine = new EngineDouble(p => p.Job<None, None>("ship").WithoutRecord("test").Allow(Rule.SignedIn())
+            .EndAttempts(1).OnEnded((context, _, cancel) => context.StepAsync("release", (_, _) => Task.CompletedTask, cancel))
+            .Handle((_, _, _) => Task.FromResult(None.Value)));
+        var job = engine.StartJob("ship");
+        Assert.Equal(JobState.Succeeded, await job.RunAsync(Cancel));
+        job.EndWork!.LoseWorkerAfter("release");
+        Assert.Equal(JobState.Failed, await job.EndWork.RunAsync(Cancel));
+        Assert.Equal("worker_lost", job.EndWork.Code);
+    }
+
+    [Fact]
+    public async Task The_double_uses_the_notice_policy_and_confirmation_pace_of_the_registration()
+    {
+        var starts = 0;
+        var asks = 0;
+        await using var engine = new EngineDouble(p => p.Job<Note, Copied>("ship").WithoutRecord("test").Allow(Rule.SignedIn())
+            .NotifyStarter(new JobNoticeOptions { MessageName = "ship.failed", Outcomes = [JobEnd.Failed], IncludeReason = false })
+            .OnEnded([JobEnd.Cancelled], (_, _, _) => throw new InvalidOperationException("Only cancelled jobs."))
+            .Handle(async (context, _, cancel) =>
+            {
+                await context.StartOnceAsync<int>("send", (_, _) =>
+                {
+                    starts++;
+                    throw new IOException("No response.");
+                }, (_, _) => Task.FromResult<int?>(++asks == 1 ? null : 42), Backoff.Every(TimeSpan.FromMinutes(1)), TimeSpan.FromMinutes(2), cancel);
+                throw new PermanentJobException("private") { Reason = "sensitive" };
+            }));
+        var job = engine.StartJob("ship", new { text = "x" }, new CallDouble { Originator = new Originator(OriginatorKind.Contact, Guid.NewGuid()) });
+        Assert.Equal(JobState.Queued, await job.RunAsync(Cancel));
+        engine.Advance(TimeSpan.FromMinutes(1));
+        Assert.Equal(JobState.Failed, await job.RunAsync(Cancel));
+        Assert.Equal((1, 2), (starts, asks));
+        Assert.Equal(JobState.Succeeded, await job.EndWork!.RunAsync(Cancel));
+        var told = Assert.Single(engine.Messages);
+        Assert.Equal("ship.failed", told.Name);
+        Assert.Equal(new JobEnded(job.Id, "ship", "failed", "failed", null, null), told.Message);
+    }
+
+    [Fact]
     public async Task Work_that_nobody_can_confirm_ends_the_job_and_its_end_handler_knows()
     {
         var ended = new List<string>();

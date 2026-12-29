@@ -18,7 +18,6 @@ internal sealed class MemoryRun(JobDouble job, JobLease lease, CancellationToken
     private const int LargestResult = 64 * 1024;
 
     private static readonly EngineTimes Times = new();
-    private static readonly Backoff ConfirmEvery = Backoff.From(TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(10));
 
     private readonly Lock _lock = new();
     private readonly AsyncLocal<bool> _inStep = new();
@@ -81,7 +80,7 @@ internal sealed class MemoryRun(JobDouble job, JobLease lease, CancellationToken
 
     public Task<TValue> StartOnceAsync<TValue>(
         string name, Func<StepContext, CancellationToken, Task<TValue>> start, Func<StepContext, CancellationToken, Task<(bool IsFound, TValue Value)>> confirm,
-        TimeSpan confirmFor, CancellationToken cancellationToken)
+        Backoff every, TimeSpan confirmFor, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(start);
         ArgumentOutOfRangeException.ThrowIfLessThan(confirmFor, TimeSpan.Zero);
@@ -127,7 +126,7 @@ internal sealed class MemoryRun(JobDouble job, JobLease lease, CancellationToken
             }
 
             var context = new StepContext($"{Lease.JobId:D}/{fullName}");
-            var (isFound, value) = await AskAsync(mark, token => confirm(context, token), ConfirmEvery, confirmFor, passOutages: true, cancellationToken);
+            var (isFound, value) = await AskAsync(mark, token => confirm(context, token), every, confirmFor, passOutages: true, cancellationToken);
             if (!isFound)
                 throw new PermanentJobException($"The step '{name}' was started, and it is not known whether the other system has done it.", failure) { Code = ErrorCodes.Text(ErrorCode.OutcomeUnknown) };
             return await RunStepAsync(fullName, (_, _) => Task.FromResult(value), cancellationToken);

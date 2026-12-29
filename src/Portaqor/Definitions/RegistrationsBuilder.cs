@@ -210,6 +210,11 @@ internal sealed partial class RegistrationsBuilder
             _problems.Add($"{label}: Resubmittable cannot be used with AcceptsFile or Public.");
         if (draft.Version < 1) _problems.Add($"{label}: the version must be 1 or more.");
         if (draft.Attempts < 1) _problems.Add($"{label}: Attempts must be 1 or more.");
+        if (draft.OnEnded is null && draft.Notice is null && (draft.EndRetry is not null || draft.EndTimeLimit is not null || draft.EndAttempts is not null))
+            _problems.Add($"{label}: EndRetryDelays, EndLimits and EndAttempts require OnEnded or NotifyStarter.");
+        if (draft.EndAttempts < 1) _problems.Add($"{label}: EndAttempts must be 1 or more.");
+        if (draft.EndTimeLimit is { } endLimit && (endLimit <= TimeSpan.Zero || endLimit > TimeSpan.FromDays(1) || draft.EndAtMost < 1))
+            _problems.Add($"{label}: EndLimits needs a positive time of at most one day and a positive limit per site when supplied.");
         if (draft.AtMost < 1) _problems.Add($"{label}: AtMost must be 1 or more.");
         var versions = draft.Converters.Select(converter => converter.Version).ToList();
         if (versions.Distinct().Count() != versions.Count || versions.Any(version => version < 1 || version >= draft.Version)
@@ -267,7 +272,13 @@ internal sealed partial class RegistrationsBuilder
             SingleKey = draft.SingleKey,
             Discards = DataAge(label, draft),
             OnEnded = draft.OnEnded,
-            NotifiesStarter = draft.NotifiesStarter,
+            Notice = draft.Notice,
+            EndOutcomes = draft.EndOutcomes,
+            Retry = draft.Retry,
+            EndRetry = draft.EndRetry,
+            EndAttempts = draft.EndAttempts,
+            EndTimeLimit = draft.EndTimeLimit ?? TimeSpan.FromMinutes(10),
+            EndAtMost = draft.EndAtMost,
             ShownOn = [.. draft.ShownOn.Select(shown => Shown(draft, parts.Sites, shown.Scope, shown.Rule, scopes)).OfType<ScopeDefinition>()],
             SharedWith = OtherSites(label, draft.SharedWith, parts.Sites),
         };

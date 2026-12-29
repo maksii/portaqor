@@ -79,7 +79,7 @@ public sealed class ExclusiveTests(PostgresFixture postgres)
         var plan = await lab.ScalarAsync<string>("SET plan_cache_mode = force_generic_plan; PREPARE claim AS " + EngineSql.Claim + """
             ;
             EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, FORMAT JSON)
-            EXECUTE claim(8, gen_random_uuid(), '{main}', '{customers}', '{40}', '{print}', '{1}', '{1}', '{40}', 2, 3, interval '40 seconds', 3, 2, 2)
+            EXECUTE claim(8, gen_random_uuid(), '{main}', '{customers}', '{40}', '{print}', '{1}', '{1}', '{40}', 2, 3, interval '40 seconds', 3, 2, 2, '{}')
             """);
         using var document = JsonDocument.Parse(plan!, new JsonDocumentOptions { MaxDepth = 500 });
         var root = document.RootElement[0].GetProperty("Plan");
@@ -107,7 +107,7 @@ public sealed class ExclusiveTests(PostgresFixture postgres)
         // Even when staff release both, only the one that has the lock may run.
         string[] types = ["finish", "print"];
         int[] versions = [1, 1];
-        Assert.Equal(holder, await lab.ScalarAsync<Guid>(EngineSql.ClaimPaused, 8, Guid.NewGuid(), types, versions, versions, JobLab.Short.Lease));
+        Assert.Equal(holder, await lab.ScalarAsync<Guid>(EngineSql.ClaimPaused, 8, Guid.NewGuid(), types, versions, versions, JobLab.Short.Lease, "{}"));
         Assert.Equal("queued", await lab.StateAsync(blocked));
     }
 
