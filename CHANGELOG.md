@@ -15,6 +15,8 @@
 - Show an outage while a page waits for a job with `job.finished(onState, { onMode })`.
 - Remove all entries of a shared state with `State.ClearAsync`, which sends one event.
 - Report several refused fields at once with `PortaqorException.InvalidFields`, and read them in `Fields`.
+- Get the progress data of a running job with the live update, without another request. Data above 1 KB is left out
+  and marked with [`dataOmitted`](docs/contracts.md#live-updates).
 - Ask a service by POST in a read-only operation. Mark the path with [`p.Service("name").Asks("path")`](docs/contracts.md#questions-by-post).
 - Test access evaluators and row mappings [without a host](docs/contracts.md#test-an-evaluator).
   `AccessAnswer` shows its `Kind`, `RecordIds` and `Reason`, and `Row.Create` builds a row. Tests can also create

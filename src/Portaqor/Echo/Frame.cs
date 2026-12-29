@@ -1,7 +1,9 @@
 using System.Buffers;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
+using Portaqor.Definitions;
 using Portaqor.Scry;
 
 namespace Portaqor.Echo;
@@ -14,6 +16,12 @@ internal abstract class StreamItem;
 /// </summary>
 internal sealed class Frame : StreamItem
 {
+    /// <summary>Bytes of the progress data in the event of a job. Every report goes to every stream that follows the job.</summary>
+    private const int LargestProgress = 1024;
+
+    /// <summary>The payload of a job holds its progress data one level deeper than the application wrote it.</summary>
+    private static readonly JsonDocumentOptions Payload = new() { MaxDepth = PortaqorJson.Plain.MaxDepth + 1 };
+
     private readonly byte[] _bytes;
     private readonly int _name;
     private readonly int _data;
@@ -117,12 +125,13 @@ internal sealed class Frame : StreamItem
                 };
             case EventKinds.Job:
                 json.WriteString("id", topic[fields[3]]);
-                using (var payload = JsonDocument.Parse(stored.Payload))
+                using (var payload = JsonDocument.Parse(stored.Payload, Payload))
                 {
                     Copy(json, payload.RootElement, "state");
                     json.WriteNumber("version", stored.Revision!.Value);
                     Copy(json, payload.RootElement, "percent");
                     Copy(json, payload.RootElement, "step");
+                    WriteProgress(json, payload.RootElement);
                 }
 
                 return true;
@@ -158,6 +167,39 @@ internal sealed class Frame : StreamItem
     {
         json.WriteString("scope", topic[fields[3]]);
         json.WriteString("key", topic[fields[4]]);
+    }
+
+    /// <summary>The progress data, or a mark that the job has more than an event takes. Without both there is none, and the page forgets what it had.</summary>
+    private static void WriteProgress(Utf8JsonWriter json, JsonElement job)
+    {
+        var isOmitted = job.TryGetProperty("dataOmitted", out var mark) && mark.ValueKind is JsonValueKind.True;
+        if (!isOmitted && job.TryGetProperty("data", out var data) && data.ValueKind is not JsonValueKind.Null)
+        {
+            var text = WithoutSpaces(JsonMarshal.GetRawUtf8Value(data));
+            isOmitted = text.Length > LargestProgress;
+            if (!isOmitted)
+            {
+                json.WritePropertyName("data");
+                json.WriteRawValue(text, skipInputValidation: true);
+            }
+        }
+
+        if (isOmitted) json.WriteBoolean("dataOmitted", true);
+    }
+
+    /// <summary>PostgreSQL writes a space after each colon and comma. The limit counts the JSON as the application knows it.</summary>
+    private static ReadOnlySpan<byte> WithoutSpaces(ReadOnlySpan<byte> json)
+    {
+        var (kept, length, inString) = (new byte[json.Length], 0, false);
+        for (var i = 0; i < json.Length; i++)
+        {
+            if (json[i] == '"') inString = !inString;
+            else if (json[i] == '\\' && i + 1 < json.Length) kept[length++] = json[i++];
+            else if (!inString && json[i] is (byte)' ' or (byte)'\n' or (byte)'\r' or (byte)'\t') continue;
+            kept[length++] = json[i];
+        }
+
+        return kept.AsSpan(0, length);
     }
 
     private static void Copy(Utf8JsonWriter json, JsonElement from, string name)

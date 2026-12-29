@@ -98,8 +98,10 @@ export interface JobState<TResult = unknown, TData = unknown> {
   percent?: number;
   /** Name of the current step, as text for the user. */
   step?: string;
-  /** Progress data of the job. Live updates of a running job leave it out: `job.state()` reads it. */
+  /** Progress data of the job. Missing when the job has reported none, and in a live update with `dataOmitted`. */
   data?: TData;
+  /** The job has more progress data than the 1 KB that a live update carries. `job.state()` reads it. */
+  dataOmitted?: true;
   /** Result of a finished job. */
   result?: TResult;
   /** Items that failed in a job that partly succeeded. */

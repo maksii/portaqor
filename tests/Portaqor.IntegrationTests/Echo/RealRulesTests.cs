@@ -243,6 +243,67 @@ public sealed class RealRulesTests(PostgresFixture postgres)
     }
 
     [Fact]
+    public async Task Small_progress_data_comes_with_the_event_and_more_is_only_mentioned()
+    {
+        await using var product = await StartAsync(TimeProvider.System);
+        var id = await StartJobAsync(product, _ada, null, "", "facts");
+        await using var ada = await PageStream.OpenAsync(product.Client(_ada), "customers", new { jobs = new[] { id } });
+        await using var ben = await PageStream.OpenAsync(product.Client(_ben), "customers", new { jobs = new[] { id } });
+        foreach (var stream in new[] { ada, ben }) await stream.UntilAsync("ready");
+        var position = ada.Events[0].Id;
+
+        async Task<JsonElement> NextAsync(string step)
+        {
+            _next.Writer.TryWrite(true);
+            await ada.UntilAsync(() => ada.Events.Any(received => IsAt(received, step)), step);
+            return JsonElement.Parse(ada.Events.First(received => IsAt(received, step)).Data);
+        }
+
+        var small = await NextAsync("small");
+        Assert.Equal("""{"name":"Zoë","rows":7}""", small.GetProperty("data").GetRawText());
+        Assert.False(small.TryGetProperty("dataOmitted", out _));
+        // Almost 4 KB, and one that is just too large for an event but not for the row of the event.
+        foreach (var step in new[] { "large", "over" })
+        {
+            var large = await NextAsync(step);
+            Assert.True(large.GetProperty("dataOmitted").GetBoolean());
+            Assert.False(large.TryGetProperty("data", out _));
+            Assert.Equal(step == "large" ? 4000 : 1100, (await ReadJobAsync(product, id)).GetProperty("data").GetProperty("name").GetString()!.Length);
+        }
+
+        Assert.Equal(1, (await NextAsync("again")).GetProperty("data").GetProperty("rows").GetInt32());
+        var none = await NextAsync("none");
+        Assert.False(none.TryGetProperty("data", out _));
+        Assert.False(none.TryGetProperty("dataOmitted", out _));
+        Assert.Equal(2, (await NextAsync("last")).GetProperty("data").GetProperty("rows").GetInt32());
+        _next.Writer.TryWrite(true);
+        await ada.UntilAsync(() => ada.Events[^1].Text("state") == "succeeded", "the end of the job");
+        // The end has the last progress, as the state of the job.
+        Assert.Equal(2, JsonElement.Parse(ada.Events[^1].Data).GetProperty("data").GetProperty("rows").GetInt32());
+        Assert.False(ada.HasEnded);
+
+        // A page that polls or comes back gets the same.
+        using var client = product.Client(_ada);
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/v1/customers/events") { Content = JsonContent.Create(new { jobs = new[] { id }, after = position }) };
+        request.Headers.Accept.ParseAdd("application/json");
+        using var response = await client.SendAsync(request, Token);
+        var polled = JsonElement.Parse(await response.Content.ReadAsStringAsync(Token)).GetProperty("events").EnumerateArray().Select(item => item.GetProperty("data").GetRawText());
+        Assert.Equal(ada.Events.Where(received => received.Event == "job").Select(received => received.Data), polled);
+
+        // Somebody who may not follow the job gets nothing of it, and nothing is in the logs.
+        Assert.Equal("""ready {"refused":[0]}""", Assert.Single(ben.Events).ToString());
+        Assert.DoesNotContain(product.Logs.Entries, entry => entry.Contains("Zoë", StringComparison.Ordinal));
+    }
+
+    private static bool IsAt(PageEventText received, string step) => received.Event == "job" && received.Data.Contains($"\"step\":\"{step}\"", StringComparison.Ordinal);
+
+    private async Task<JsonElement> ReadJobAsync(Product product, Guid id)
+    {
+        using var client = product.Client(_ada);
+        return await client.GetFromJsonAsync<JsonElement>($"/v1/customers/jobs/{id}", Token);
+    }
+
+    [Fact]
     public async Task The_browser_client_follows_a_job_to_its_result()
     {
         await using var product = await StartAsync(TimeProvider.System);
@@ -257,6 +318,7 @@ public sealed class RealRulesTests(PostgresFixture postgres)
     }
 
     private readonly TaskCompletionSource _continue = new();
+    private readonly System.Threading.Channels.Channel<bool> _next = System.Threading.Channels.Channel.CreateUnbounded<bool>();
 
     private async Task<Product> StartAsync(TimeProvider time)
     {
@@ -277,6 +339,7 @@ public sealed class RealRulesTests(PostgresFixture postgres)
         p.Message<Visit>("visit", LiveDelivery.OneActiveTab, "case");
         p.Message<Greeting>("greeting");
         p.Broadcast<Maintenance>("maintenance");
+        RegisterFacts(p);
         p.Job<Order, Order>("order").WithoutRecord("Invented for tests.").Allow(Rule.Custom<Everybody>()).StartableByPages().Public(new PublicLimits(10, 100, 1000, 1000), input => input.Text)
             .Handle(async (context, input, cancellationToken) =>
             {
@@ -286,6 +349,24 @@ public sealed class RealRulesTests(PostgresFixture postgres)
                 return new Order($"result-of {input.Text}");
             });
     }
+
+    private void RegisterFacts(PortaqorBuilder p) =>
+        p.Job<Order, Order>("facts").WithoutRecord("Invented for tests.").Allow(Rule.SignedIn()).StartableByPages().Handle(async (context, input, cancellationToken) =>
+        {
+            (string Step, object? Data)[] reports =
+            [
+                ("small", new { name = "Zoë", rows = 7 }), ("large", new { name = new string('x', 4000) }), ("over", new { name = new string('x', 1100) }),
+                ("again", new { rows = 1 }), ("none", null), ("last", new { rows = 2 }),
+            ];
+            foreach (var (step, value) in reports)
+            {
+                await _next.Reader.ReadAsync(cancellationToken);
+                await context.ReportAsync(new JobProgress(50, step, value), cancellationToken);
+            }
+
+            await _next.Reader.ReadAsync(cancellationToken);
+            return input;
+        });
 
     private void Prepare(ProductSite site, TimeProvider time)
     {
@@ -305,10 +386,10 @@ public sealed class RealRulesTests(PostgresFixture postgres)
     private static Task<PageStream> OpenAsync(Product product, Guid contact, params Guid[] cases) =>
         PageStream.OpenAsync(product.Client(contact), "customers", new { scopes = cases.Select(id => new { name = "case", key = $"{id}" }) });
 
-    private static async Task<Guid> StartJobAsync(Product product, Guid? contact, string? visitorKey, string text)
+    private static async Task<Guid> StartJobAsync(Product product, Guid? contact, string? visitorKey, string text, string type = "order")
     {
         using var client = product.Client(contact);
-        using var request = new HttpRequestMessage(HttpMethod.Post, "/v1/customers/jobs/order") { Content = JsonContent.Create(new { text }) };
+        using var request = new HttpRequestMessage(HttpMethod.Post, $"/v1/customers/jobs/{type}") { Content = JsonContent.Create(new { text }) };
         request.Headers.Add("Idempotency-Key", visitorKey ?? Guid.NewGuid().ToString("N"));
         using var response = await client.SendAsync(request, Token);
         var body = await response.Content.ReadAsStringAsync(Token);

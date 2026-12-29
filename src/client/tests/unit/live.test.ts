@@ -303,6 +303,59 @@ test('a job is read at the start, and older or repeated events are ignored', asy
   assert.equal(states.length, 2);
 });
 
+test('progress data comes with the event, and never from an older one', async () => {
+  fake.jobs.set(job, { id: job, type: 'case.import', state: 'running', version: 1, data: { row: 0 } });
+  const states: Record<string, unknown>[] = [];
+  const onJob = (state: object) => states.push({ ...state });
+  // Two parts of the page. What one does with its data is not seen by the other.
+  const client = connect();
+  record(client, { jobs: [job] }, { onJob: state => { onJob(state); if (state.data) (state.data as { row: number }).row = -1; } });
+  const other: unknown[] = [];
+  record(client, { jobs: [job] }, { onJob: state => other.push(state.data ?? state.dataOmitted) });
+  await until(() => states.length === 1 && other.length === 1);
+  const reads = () => fake.callsTo(`jobs/${job}`).length;
+  const before = reads();
+  const event = { id: job, state: 'running' };
+  const shown = { ...event, type: 'case.import' };
+  fake.lastStream.send('job', { ...event, version: 2, percent: 10, data: { row: 1 } }, '2');
+  fake.lastStream.send('job', { ...event, version: 3, percent: 20, dataOmitted: true }, '3');
+  fake.lastStream.send('job', { ...event, version: 4, data: { row: 3 } }, '4');
+  fake.lastStream.send('job', { ...event, version: 5 }, '5');
+  await until(() => states.length === 5 && other.length === 5);
+  assert.deepEqual(states.slice(1).map(({ version, percent, data, dataOmitted }) => [version, percent, dataOmitted, data === undefined]), [
+    [2, 10, undefined, false], [3, 20, true, true], [4, undefined, undefined, false], [5, undefined, undefined, true],
+  ]);
+  assert.deepEqual(states[4], { ...shown, version: 5 });
+  assert.deepEqual(other.slice(1), [{ row: 1 }, true, { row: 3 }, undefined]);
+  assert.equal(reads(), before, 'an event with its data needs no other request');
+});
+
+test('a page that polls gets the same progress data', async () => {
+  times.poll = 20;
+  fake.onOpen = call => (call.headers['accept'] === 'application/json; presence=1' ? undefined : problem(429, 'limited', {}, { 'Retry-After': '0' })) as never;
+  fake.jobs.set(job, { id: job, state: 'running', version: 1 });
+  let events: unknown[] = [];
+  fake.onPoll = () => {
+    const answer = { events, position: '9', reset: null, refused: [] };
+    events = [];
+    return { json: answer };
+  };
+  const states: unknown[] = [];
+  record(connect(), { jobs: [job] }, { onJob: state => states.push(state) });
+  await until(() => states.length === 1);
+  events = [
+    { id: '2', event: 'job', data: { id: job, state: 'running', version: 2, data: { row: 1 } } },
+    { id: '3', event: 'job', data: { id: job, state: 'running', version: 3, dataOmitted: true } },
+    { id: '4', event: 'job', data: { id: job, state: 'running', version: 4 } },
+  ];
+  await until(() => states.length === 4);
+  assert.deepEqual(states.slice(1), [
+    { id: job, state: 'running', version: 2, data: { row: 1 } },
+    { id: job, state: 'running', version: 3, dataOmitted: true },
+    { id: job, state: 'running', version: 4 },
+  ]);
+});
+
 test('a job can be followed to its end with one call', async () => {
   const client = connect();
   const started = await client.startJob<{ rows: number }>('case.import');

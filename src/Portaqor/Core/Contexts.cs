@@ -325,7 +325,7 @@ public sealed record AuthorizationInfo(string Rule, IReadOnlyList<string> Roles)
 /// <summary>Progress of a job, as the page receives it.</summary>
 /// <param name="Percent">0 to 100.</param>
 /// <param name="Step">Text for the user.</param>
-/// <param name="Data">Consumer data, sent as JSON, up to 4 KB.</param>
+/// <param name="Data">Consumer data, sent as JSON, up to 4 KB. Live updates carry it up to 1 KB. Beyond that a page reads the state of the job to get it.</param>
 public sealed record JobProgress(int Percent, string? Step = null, object? Data = null);
 
 /// <summary>An input that a job received.</summary>

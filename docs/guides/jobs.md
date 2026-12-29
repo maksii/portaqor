@@ -170,7 +170,8 @@ Workers can run your handler more than once. After a restart, retry or wait, exe
 - Plan for a crash between a successful external change and saving the step. The next attempt repeats that
   step. Pass `step.IdempotencyKey` to the receiving system or use a unique key on the row.
 - Pass the cancellation token to each call so a running job can stop when asked.
-- Report progress with `context.ReportAsync`.
+- Report progress with `context.ReportAsync`. Keep its data below 1 KB of JSON, and pages get it with the live update.
+  With more, `state.dataOmitted` is `true` and the page reads the data with `job.state()`.
 - Throw `PermanentJobException` when another attempt cannot help. The page sees its message.
 
 See [how an attempt ends](../contracts.md#how-an-attempt-ends) for retry delays and failures.

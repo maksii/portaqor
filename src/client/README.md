@@ -258,6 +258,9 @@ job = await portaqor.startJob('orders.import', { accountId, dryRun: true }, { fi
 | `sendInput(name, value)` | Answers a job in state `waiting`; `state.waitingFor` names the input |
 | `cancel()` | Asks the job to stop |
 
+`state.data` holds the last progress data of the job, also in `onState` and `onJob`. A live update carries up to 1 KB of it.
+If there is more, `state.dataOmitted` is `true`: call `job.state()` when the page needs the data.
+
 To show a running job after a reload, find it with `portaqor.jobs()` and open it with `portaqor.job(id)`.
 
 ## Resume a job

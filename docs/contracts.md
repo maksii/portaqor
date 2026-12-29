@@ -782,7 +782,8 @@ handler.
 - An interrupted step runs again. Give `step.IdempotencyKey` to the other system, or store it in a key column.
   The key includes the step name. To send it as an HTTP header, use step names made of ASCII letters,
   digits, hyphens and underscores. Recipients can trim trailing spaces or split values at commas.
-- `ReportAsync` stores progress at most once a second: percent, a text, and up to 4 KB of data.
+- `ReportAsync` stores progress at most once a second: percent, a text, and up to 4 KB of data. Up to 1 KB of data
+  reaches pages with the [live event](#live-updates). A page that gets `dataOmitted` instead reads the state of the job.
 - `PartlySucceeded(failures)` ends the job as `partly_succeeded`.
 - `context.File` is the job's file, deleted when the job ends.
 - Access is checked before every attempt and every 30 seconds. A public job started by a contact or
@@ -871,7 +872,7 @@ Here is the state of an import with one rejected row. Empty members are omitted.
 | Member | Content |
 | --- | --- |
 | `version` | Increases on each state change. This is separate from the registered input version |
-| `percent`, `step`, `data` | The last progress |
+| `percent`, `step`, `data` | The last progress. A [live event](#live-updates) carries `data` up to 1 KB |
 | `result`, `failures` | After success |
 | `waitingFor`, `deadline` | Name of the input, and until when, in state `waiting` |
 | `code` | Reason the job did not succeed. Possible values include an [error code](#errors), `time_limit`, `worker_lost`, `input_deadline` or `discarded_after_restore` |
@@ -1798,7 +1799,7 @@ events](https://html.spec.whatwg.org/multipage/server-sent-events.html).
 | --- | --- | --- |
 | `ready` | `refused` | Read current state on opening. `refused` contains zero-based indexes of denied topics, jobs first, then scopes |
 | `reset` | `reason`: `position` or `delayed` | Events may be missing. Read the current state |
-| `job` | `id`, `state`, `version`, `percent`, `step` | A job has changed. Ignore an older `version` |
+| `job` | `id`, `state`, `version`, `percent`, `step`, `data`, `dataOmitted` | A job has changed. Ignore an older `version`. `data` is the last progress data. If its JSON is larger than 1 KB, the event has `dataOmitted: true` instead, and the [state of the job](#job-states) has the data. Without either there is no data |
 | `changed` | `scope`, `key` | The row has changed. Read it |
 | `state` | `name`, `scope`, `key` | Shared state has changed. Read it |
 | `presence` | `scope`, `key` | A contact came to the key or left it, in a scope that [announces this](guides/presence.md#keep-the-count-current). Read the count |

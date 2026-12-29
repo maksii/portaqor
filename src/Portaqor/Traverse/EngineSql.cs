@@ -185,7 +185,7 @@ internal static class EngineSql
         told AS (
             INSERT INTO portaqor.event (environment, site, topic, kind, subject, revision, contact_id, payload)
             SELECT environment, site, environment || '/' || site || '/job/' || id, 'job', id::text, revision, contact_id,
-                   jsonb_build_object('state', state, 'percent', percent, 'step', step)
+                   {JobSql.Payload}
               FROM claimed
         )
         SELECT {ClaimedJob.Columns} FROM claimed
@@ -217,7 +217,7 @@ internal static class EngineSql
         ), told AS (
             INSERT INTO portaqor.event (environment, site, topic, kind, subject, revision, contact_id, payload)
             SELECT environment, site, environment || '/' || site || '/job/' || id, 'job', id::text, revision, contact_id,
-                   jsonb_build_object('state', state, 'percent', percent, 'step', step)
+                   {JobSql.Payload}
               FROM claimed
         )
         SELECT {ClaimedJob.Columns} FROM claimed
@@ -268,7 +268,7 @@ internal static class EngineSql
               FROM lost
              WHERE t.id = lost.id
          RETURNING t.id, environment, site, job_type, originator_kind, contact_id, originator_name, record_table, record_id, reference,
-                   state, percent, step, revision, attempt, worker_id
+                   state, percent, step, progress, revision, attempt, worker_id
         ), line AS (
             INSERT INTO portaqor.job_timeline (job_id, kind, attempt, detail)
             SELECT id, 'worker_lost', attempt, jsonb_build_object('worker', worker_id, 'next', state) FROM j
@@ -296,7 +296,7 @@ internal static class EngineSql
               FROM late
              WHERE t.id = late.id
          RETURNING t.id, environment, site, job_type, originator_kind, contact_id, originator_name, record_table, record_id, reference,
-                   state, percent, step, revision, attempt
+                   state, percent, step, progress, revision, attempt
         ), line AS (
             INSERT INTO portaqor.job_timeline (job_id, kind, attempt, detail)
             SELECT id, 'failed', attempt, jsonb_build_object('reason', 'input_deadline') FROM j
