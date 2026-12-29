@@ -2606,7 +2606,9 @@ deny the request. See [choosing by key](guides/presence.md#choose-who-sees-earli
 | `MaxPrivateParticipants` | 2 to 20 including the starter, default 20 |
 | `CanOpen`, `RememberEndFor` | [Decide whether a room can reopen](guides/presence.md#keep-consent-and-end-a-conversation-from-the-host) with the previous end and ender for the same key and group. Off by default |
 | `OnChange`, `ChangeRetention` | Receive committed lifecycle callbacks. Retry undelivered changes for one second to one day, default one day |
-| `AllowServerEnd`, `ResolveAuthors` | Opt into `context.Live.Conversations.EndAsync` and `AuthorsAsync` independently. Both default to false |
+| `AllowServerEnd` | False. Enables `context.Live.Conversations.EndAsync` for one room or every room on the key |
+| `ResolveAuthors` | False. Enables `AuthorsAsync` to identify visits that sent messages until the room ends |
+| `ResolveParticipants` | False. Enables `ParticipantsAsync` to identify all participating visits, including readers and people who left, until the room ends |
 | `MaxPrivateConversations` | 1 to 50 simultaneous private groups started per contact on this key, default 50 |
 
 Send `scope`, `key` and `action` to `POST /v1/{site}/conversation`. Omit `viewers` for everybody.
