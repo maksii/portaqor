@@ -335,10 +335,11 @@ By default, an operation can use roles and permissions up to 60 seconds old (`De
 Set `.MaxDecisionAge(TimeSpan.Zero)` on a registration to ask Dataverse every time.
 
 To keep the role and permission caches while asking for the record every time, set
-`Decisions:MaxRecordAge` to `00:00:00`. For one sensitive operation, job or scope, use
+`Decisions:MaxRecordAge` to `00:00:00`. For one sensitive operation, job, file registration or scope, use
 `.MaxRecordAge(TimeSpan.Zero)` on that registration. A positive duration lets callers reuse a
 successful check up to that age. The shortest of the host record limit, registration record limit
-and effective decision age applies. A scope checked by a handler respects both registrations.
+and effective decision age applies. When a handler checks a scope or starts or checks another job,
+the shorter limits of the two registrations apply.
 
 A read-only operation that needs only the record ID and version can share a successful record check
 with another operation or a [live scope](live-updates.md#choose-how-often-to-check-a-scope). On each instance,

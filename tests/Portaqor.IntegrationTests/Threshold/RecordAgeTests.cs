@@ -110,6 +110,56 @@ public sealed class RecordAgeTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task A_file_change_asks_its_scope_again_when_only_the_file_registration_requires_it()
+    {
+        await using var world = await AccessWorld.StartAsync(p =>
+        {
+            p.Scope("open").OnRecord("smp_case").Allow(Rule.All(Rule.Baseline(), Rule.Where("statecode = 0")));
+            p.Files("notes", "smp_case").Can(FileActions.Delete).Allow(Rule.Baseline()).Notes(Rule.Baseline())
+                .AnnounceChanges("open").MaxRecordAge(TimeSpan.Zero);
+        }, time: _clock, like: _world);
+        var registrations = world.Get<Registrations>();
+        var scope = registrations.Scopes["open"];
+        var key = new ScopeKey($"{_row:D}");
+        var warm = await world.Access.DecideScopesAsync(world.Call(null, _ada, kind: CallKind.Stream), [(scope, key)], Minute, null, AccessWorld.Token);
+        Assert.Equal(ScopeAnswer.Allowed, Assert.Single(warm));
+        world.Dataverse.Update("smp_case", _row, new { statecode = 1 });
+        var (call, decision) = await world.DecideAsync("notes.delete", _ada, new Portaqor.Files.FileInput(_row, Guid.NewGuid()));
+        Assert.True(decision.IsAllowed);
+        var scopes = new CallScopes(call, registrations, world.Access, Minute);
+        var error = await Assert.ThrowsAsync<PortaqorException>(() => scopes.AllowAsync(scope, key, AccessWorld.Token));
+        Assert.Equal(ErrorCode.Denied, error.Code);
+        Assert.Equal(3, Reads);
+    }
+
+    [Theory]
+    [InlineData("record")]
+    [InlineData("facts")]
+    [InlineData("watch")]
+    public async Task A_nested_job_check_cannot_reuse_a_grant_that_the_call_would_refuse(string route)
+    {
+        await using var world = await AccessWorld.StartAsync(p =>
+        {
+            p.Job<CaseInput, None>("strict").OnRecord("smp_case", input => input.CaseId, Privilege.Read)
+                .MaxDecisionAge(route == "facts" ? TimeSpan.Zero : Minute).MaxRecordAge(route == "facts" ? Minute : TimeSpan.Zero)
+                .Allow(Rule.Baseline()).Handle((_, _, _) => Task.FromResult(None.Value));
+            p.Job<CaseInput, None>("watch").OnRecord("smp_case", input => input.CaseId, Privilege.Read)
+                .Allow(Rule.Baseline()).Watch(Rule.Baseline()).Handle((_, _, _) => Task.FromResult(None.Value));
+        }, time: _clock, like: _world);
+        var job = world.Get<Registrations>().Jobs["watch"];
+        var warm = AccessRequest.ForStart(world.Call("watch", _ada, kind: CallKind.Job), job, new CaseInput(_row));
+        Assert.True((await world.Access.DecideAsync(warm, AccessWorld.Token)).IsAllowed);
+        world.Dataverse.Delete("smp_case", _row);
+        var call = world.Call("strict", _ada, kind: CallKind.Job);
+        var request = route == "watch"
+            ? new AccessRequest { Call = call, Rules = job.Watch, RecordId = _row, MaxAge = Minute }
+            : AccessRequest.ForStart(call, job, new CaseInput(_row));
+        Assert.False((await world.Access.DecideAsync(request, AccessWorld.Token)).IsAllowed);
+        Assert.Equal(route == "facts" ? TimeSpan.Zero : Minute, request.MaxAge);
+        Assert.Equal(2, Reads);
+    }
+
+    [Fact]
     public async Task Shorter_stream_checks_hold_delivery_through_a_slow_answer()
     {
         await using var world = await AccessWorld.StartAsync(Register, time: _clock, like: _world, services: s => s.AddSingleton(_evaluator),

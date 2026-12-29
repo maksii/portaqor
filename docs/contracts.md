@@ -209,7 +209,7 @@ Call `Allow` and the other options in any order. Finish with `Handle`.
 | `Exclusive(name, key, whenBusy)` | [Only one piece of work at a time](#work-that-must-not-overlap) for each key, together with everything else that uses the same name. Not with `ReadOnly` |
 | `TimeLimit(time)` | Default: 30 seconds, and 10 minutes for upload, replace and download of [files](#files) and for starting a job with a file. At most one day |
 | `MaxDecisionAge(time)` | How old roles, permissions and [positive record checks](guides/permissions.md#how-long-permissions-last) can be. The default is 60 seconds. Zero always asks. At most one hour. For a job it also counts while it runs and when somebody reads, follows, cancels or answers it |
-| `MaxRecordAge(time)` | Tightens only the age of successful record checks on operations and jobs, from zero to one hour. Zero asks for the record on every check. The shorter of this, `MaxDecisionAge` and `Decisions:MaxRecordAge` applies |
+| `MaxRecordAge(time)` | Tightens only the age of successful record checks on operations, jobs and file registrations, from zero to one hour. Zero asks for the record on every check. The shorter of this, `MaxDecisionAge` and `Decisions:MaxRecordAge` applies |
 | `RequireAudit()` | The audit entry is stored before the work, and if that fails nothing runs. Without this it is stored with the result |
 | `Logs(input => fields)` | Fields of the input for detailed logs. Without it, none |
 | `Public(limits, reference)`, `BotCheck<T>(answer)` | See [public operations](#public-operations) |
@@ -821,6 +821,7 @@ p.Files("case.files", "smp_case")
   the row: Read for list and download, Write for the rest.
 - An upload asks `Allow` for `Read` and `Append` on the row: an access path there has to allow `read` and `append`.
 - `Can` takes `List`, `Download`, `Upload`, `Replace`, `Delete` or `All`.
+- `MaxRecordAge(time)` also limits grants used to announce file changes. The row and note checks for the file itself always run.
 - `RequiresAlso(Privilege.Write)` limits all of them to people who [may also change the row](guides/permissions.md#read-only-for-people-who-may-write).
 - `DiscardResult()` keeps the names of uploaded files [out of PostgreSQL](guides/personal-data.md#results-of-operations).
 - Lists have 50 files a page, newest first. [Which notes are files](architecture.md#files).
