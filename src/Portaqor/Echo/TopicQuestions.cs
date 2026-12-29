@@ -66,7 +66,7 @@ internal sealed class TopicQuestions(IJobAccess jobs, IAccessControl access, Acc
     /// <param name="withReasons">Also say why a scope is refused.</param>
     public Task<IReadOnlyDictionary<Question, TopicAnswer>> AskAsync(
         CallState call, IReadOnlyCollection<Question> questions, TimeSpan limit, CancellationToken cancellationToken, bool withReasons = false) =>
-        CheckAsync(call, questions, limit, withReasons, new Dictionary<Question, TopicAnswer>(questions.Count), cancellationToken);
+        CheckAsync(call, questions, limit, withReasons, [with(capacity: questions.Count)], cancellationToken);
 
     private async Task<IReadOnlyDictionary<Question, TopicAnswer>> CheckAsync(
         CallState call, IReadOnlyCollection<Question> questions, TimeSpan limit, bool withReasons,

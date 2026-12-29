@@ -140,6 +140,17 @@ public sealed class RuleTests : IAsyncLifetime
     {
         var custom = Rule.Custom<Evaluator>();
         var never = new TaskCompletionSource<AccessAnswer>();
+        using var release = new CancellationTokenSource();
+        var resume = release.Token;
+        // Keep the evaluator blocked before it can return a task, even after its own budget expires.
+        Task<AccessAnswer> Block()
+        {
+            using var gate = new ManualResetEventSlim();
+            using var registration = resume.Register(gate.Set);
+            if (!gate.Wait(TimeSpan.FromSeconds(15), TestContext.Current.CancellationToken))
+                throw new InvalidOperationException("The caller stayed blocked after the evaluator deadline.");
+            return Task.FromResult(AccessAnswer.AllowOnly(_other));
+        }
         // Without an answer nobody can tell: nothing is allowed, and the caller hears that it is an outage.
         (string Name, bool IsRefusal, Func<AccessQuestion, CancellationToken, Task<AccessAnswer>> Answer)[] broken =
         [
@@ -153,9 +164,18 @@ public sealed class RuleTests : IAsyncLifetime
             ("names too many", true, (_, _) => Task.FromResult(AccessAnswer.AllowOnly([_other, .. Enumerable.Range(0, 500).Select(_ => Guid.CreateVersion7())]))),
             ("never answers", false, (_, _) => never.Task),
             ("answers too late", false, async (_, _) => { await Task.Delay(1500, CancellationToken.None); return AccessAnswer.AllowOnly(_other); }),
-            ("blocks its thread", false, (_, _) => { Thread.Sleep(1500); return Task.FromResult(AccessAnswer.AllowOnly(_other)); }),
+            ("blocks its thread", false, (_, _) => Block()),
         ];
-        await Task.WhenAll(broken.Select(async entry =>
+        try
+        {
+            await Task.WhenAll(broken.Select(CheckAsync));
+        }
+        finally
+        {
+            await release.CancelAsync();
+        }
+
+        async Task CheckAsync((string Name, bool IsRefusal, Func<AccessQuestion, CancellationToken, Task<AccessAnswer>> Answer) entry)
         {
             // Each one has its own evaluator, because they wait at the same time.
             var evaluator = new Evaluator { Answer = entry.Answer };
@@ -177,7 +197,7 @@ public sealed class RuleTests : IAsyncLifetime
 
             // Next to a rule that allows, only that one counts.
             Assert.True(await world.MayAsync(Privilege.Read, ada, mine, Rule.Any(custom, Rule.SignedIn())), entry.Name);
-        }));
+        }
     }
 
     /// <summary>An evaluator that says "I cannot ask" is no refusal, or a stream would tell the browser that access has ended.</summary>
