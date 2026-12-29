@@ -45,6 +45,15 @@ public sealed class RiftSettingsTests
     }
 
     [Fact]
+    public void A_caller_cannot_relax_timestamp_verification()
+    {
+        const string Window = "Portaqor:Callers:signed:SignatureWindow";
+        var problem = TestModel.OneProblem(p => Register(p, "signed", entry => entry.EventId(input => input.Id)),
+            changes: [Settings[^1], (Window, "00:05:01")]);
+        Assert.Contains("00:05:00", problem, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void A_site_cannot_have_the_address_of_incoming_events()
     {
         Assert.Contains("incoming events", TestModel.OneProblem(changes: ("Portaqor:Site:Name", "hooks")), StringComparison.Ordinal);

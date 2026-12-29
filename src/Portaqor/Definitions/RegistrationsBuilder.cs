@@ -1014,6 +1014,8 @@ internal sealed partial class RegistrationsBuilder
         {
             Name = draft.Name,
             Caller = draft.Caller.Name,
+            BodyLimit = draft.BodyKb * 1024,
+            FailureDisclosure = draft.FailureDisclosure,
             Input = input,
             IdField = draft.IdField,
             IdHeader = draft.IdHeader,

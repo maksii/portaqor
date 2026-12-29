@@ -102,6 +102,41 @@ public sealed class DeliveryTests(PostgresFixture postgres) : IAsyncLifetime
     }
 
     [Fact]
+    public async Task The_receiver_can_set_a_retry_delay_attempt_budget_and_pause_conditions()
+    {
+        _receiver.Script.Always(Reply.Status(500));
+        await using var world = await StartAsync(new()
+        {
+            [Endpoint + "Attempts"] = "2",
+            [Endpoint + "RetryDelay"] = "00:02:00",
+            [Endpoint + "PauseAfterFailures"] = "2",
+            [Endpoint + "PauseAfter"] = "00:00:00",
+        });
+        await SendAsync(world);
+        await WaitForTriesAsync(world, 1);
+        Assert.False(await IsPausedAsync(world));
+        var delay = await world.ScalarAsync<TimeSpan>("SELECT run_after - last_try_at FROM portaqor.job j JOIN portaqor.webhook_delivery d ON d.job_id = j.id WHERE state = 'queued'");
+        Assert.InRange(delay, TimeSpan.FromSeconds(119), TimeSpan.FromSeconds(121));
+        await HurryAsync(world);
+        await world.WaitForJobsAsync("failed", 1);
+        Assert.True(await IsPausedAsync(world));
+        Assert.Equal(2, _receiver.Requests.Count);
+    }
+
+    [Fact]
+    public async Task A_receiver_can_refuse_a_message_after_a_shorter_wait()
+    {
+        _receiver.Script.Next(Reply.Status(500));
+        await using var world = await StartAsync(new() { [Endpoint + "MaxAge"] = "00:02:00", [Endpoint + "RetryDelay"] = "00:01:00" });
+        await SendAsync(world);
+        await WaitForTriesAsync(world, 1);
+        await world.ExecuteAsync("UPDATE portaqor.job SET created_at = now() - interval '3 minutes'");
+        await HurryAsync(world);
+        await world.WaitForJobsAsync("failed", 1);
+        Assert.Single(_receiver.Requests);
+    }
+
+    [Fact]
     public async Task There_are_ten_attempts_and_the_last_one_comes_before_three_days()
     {
         _receiver.Script.Always(Reply.Status(500));

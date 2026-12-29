@@ -97,7 +97,7 @@ internal sealed class WebhooksPage(AdminQueries queries, SiteRegistry sites, Por
 
     private static Html Pause(string environment, string site, string name) => Parts.Button(
         "Pause", $"/admin/api/endpoints/{Uri.EscapeDataString(site)}/{Uri.EscapeDataString(name)}/pause",
-        $"Hold messages to {name} for {site} in {environment}? They wait until somebody resumes the receiver. A message that waits longer than three days fails and must be sent again by hand.",
+        $"Hold messages to {name} for {site} in {environment}? They wait until somebody resumes the receiver. Messages older than the delivery limit for this receiver (three days by default) fail and need a manual resend.",
         "Confirm pause", "danger", $"Pause {name} for {site} in {environment}", environment: environment);
 
     /// <summary>A receiver without a failure is not in the table above, but its owner can ask for a pause, for example during maintenance.</summary>

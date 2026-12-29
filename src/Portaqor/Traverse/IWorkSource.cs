@@ -32,6 +32,9 @@ internal sealed record WorkType
     /// <summary>Override the trigger's default only on the first claim of work after an end.</summary>
     public int? EndAttempts { get; init; }
 
+    /// <summary>For event work, which has no job registration.</summary>
+    public FailureDisclosure FailureDisclosure { get; init; }
+
     /// <summary>Running at once for each site. Null: no limit of its own.</summary>
     public int? AtMostPerSite { get; init; }
 

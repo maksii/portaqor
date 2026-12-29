@@ -395,6 +395,9 @@ internal static partial class SettingsLoader
     {
         var settings = new CallerSettings
         {
+            ReceiveTimeout = section.Duration("ReceiveTimeout", TimeSpan.FromSeconds(30), Second, TimeSpan.FromMinutes(5)),
+            SignatureWindow = section.Duration("SignatureWindow", TimeSpan.FromMinutes(5), Second, TimeSpan.FromMinutes(5)),
+            LogReceipts = !section.Has("LogReceipts") || section.Flag("LogReceipts"),
             Path = section.Path,
             KeyHashes = section.Secret("KeyHashes"),
             Secrets = section.Secret("Secrets"),
@@ -423,7 +426,14 @@ internal static partial class SettingsLoader
             section.Texts("Sites"),
             section.Secret("Secrets", required: true),
             networks,
-            section.Duration("Timeout", TimeSpan.FromSeconds(30), Second, TimeSpan.FromMinutes(5)));
+            section.Duration("Timeout", TimeSpan.FromSeconds(30), Second, TimeSpan.FromMinutes(5)))
+        {
+            Attempts = section.Number("Attempts", 10, most: 10),
+            RetryDelay = section.Has("RetryDelay") ? section.Duration("RetryDelay", Second, Second, TimeSpan.FromDays(1)) : null,
+            MaxAge = section.Duration("MaxAge", TimeSpan.FromDays(3), Second, TimeSpan.FromDays(3)),
+            PauseAfterFailures = section.Number("PauseAfterFailures", 20, least: 2, most: 1000),
+            PauseAfter = section.Duration("PauseAfter", TimeSpan.FromHours(1), TimeSpan.Zero, TimeSpan.FromDays(3)),
+        };
         if (settings.Secrets.Values.Any(secret => !IsWebhookSecret(secret))) section.Problem("Secrets", "must be 'whsec_' followed by Base64 of 24 to 64 bytes.");
         section.Finish();
         return settings;

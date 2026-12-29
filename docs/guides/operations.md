@@ -328,7 +328,7 @@ Allow 10 seconds for health checks and several consecutive failures before resta
 | Dataverse | Calls that need it answer 503. Incoming events are stored, jobs wait. Administrators can still [stop things](#sessions-reasons-and-the-audit) |
 | PostgreSQL | Signed-in reads without required audit work. Everything else answers 503 |
 | An external service | Calls that need it answer 503, jobs wait |
-| A webhook receiver | Retried for three days, then failed. A receiver that keeps failing is paused |
+| A webhook receiver | Retried for up to three days by default, then failed. A receiver that keeps failing is paused. See [settings per receiver](../contracts.md#webhook-endpoints) |
 | One instance | Jobs continue on another, pages reconnect |
 
 [Notifications for one active tab](live-updates.md#notify-one-active-tab) use the same PostgreSQL

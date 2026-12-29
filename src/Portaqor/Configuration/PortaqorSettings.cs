@@ -311,6 +311,12 @@ internal sealed record ServiceSettings
 /// <summary>A calling system. Which settings are needed follows from its registered sign-in.</summary>
 internal sealed record CallerSettings
 {
+    public TimeSpan ReceiveTimeout { get; init; } = TimeSpan.FromSeconds(30);
+
+    public TimeSpan SignatureWindow { get; init; } = TimeSpan.FromMinutes(5);
+
+    public bool LogReceipts { get; init; } = true;
+
     public required string Path { get; init; }
 
     /// <summary><c>sha256:</c> and 64 hexadecimal digits each. Any number can be active.</summary>
@@ -344,6 +350,16 @@ internal sealed record CallerSettings
 internal sealed record WebhookEndpointSettings(
     string Name, string Path, Uri Url, IReadOnlyList<string> Types, IReadOnlyList<string> Sites, Secret Secrets, IReadOnlyList<IPNetwork> AllowedNetworks, TimeSpan Timeout)
 {
+    public int Attempts { get; init; } = 10;
+
+    public TimeSpan? RetryDelay { get; init; }
+
+    public TimeSpan MaxAge { get; init; } = TimeSpan.FromDays(3);
+
+    public int PauseAfterFailures { get; init; } = 20;
+
+    public TimeSpan PauseAfter { get; init; } = TimeSpan.FromHours(1);
+
     public bool Accepts(string site, string type) => (Sites.Count == 0 || Sites.Contains(site)) && Types.Contains(type);
 }
 

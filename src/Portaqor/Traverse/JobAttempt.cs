@@ -434,7 +434,7 @@ internal sealed partial class JobAttempt : IDisposable
         _ => Fail("failed", Describe(error), error),
     };
 
-    private FailureDisclosure Disclosure => _type.Definition?.FailureDisclosure ?? FailureDisclosure.Full;
+    private FailureDisclosure Disclosure => _type.Definition?.FailureDisclosure ?? _type.FailureDisclosure;
 
     private byte[] PrivateFailure(Exception error) =>
         AttemptEnd.Explain("error", "Failure details withheld by the registration.", _services.Redactor, PageFailure.Of(error, Disclosure));

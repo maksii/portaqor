@@ -49,6 +49,20 @@ public sealed class StandardWebhooksTests(PostgresFixture postgres)
     }
 
     [Fact]
+    public async Task A_caller_can_tighten_the_allowed_difference_between_clocks()
+    {
+        await using var world = await RiftWorld.StartAsync(postgres,
+            p => p.Caller("erp", CallerSignIn.StandardWebhooks()).Event<OrderChanged>("order.changed").Handle((_, _, _) => Task.CompletedTask),
+            new Dictionary<string, string?> { ["Portaqor:Callers:erp:Secrets"] = First, ["Portaqor:Callers:erp:SignatureWindow"] = "00:00:30" });
+        const string body = """{"number":"A-1"}""";
+        var earlier = DateTimeOffset.UtcNow.AddMinutes(-1);
+        var signature = new Webhook(First).Sign("msg-1", earlier, body);
+        var refused = await world.SendAsync("erp", "order.changed", body,
+            ("webhook-id", "msg-1"), ("webhook-timestamp", earlier.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture)), ("webhook-signature", signature));
+        Assert.Equal(HttpStatusCode.Unauthorized, refused.Status);
+    }
+
+    [Fact]
     public async Task Portaqor_accepts_what_the_published_library_signs()
     {
         await using var world = await RiftWorld.StartAsync(postgres,
