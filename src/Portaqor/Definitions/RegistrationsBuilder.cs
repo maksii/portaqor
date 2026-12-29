@@ -309,6 +309,7 @@ internal sealed partial class RegistrationsBuilder
             MaxFailures = draft.Attempts ?? 5,
             AtMost = draft.AtMost,
             SingleKey = draft.SingleKey,
+            WhenRunning = draft.WhenRunning,
             Discards = DataAge(label, draft),
             UnlockedWaits = draft.UnlockedWaits,
             UnlockBeforeEnd = draft.UnlockBeforeEnd,

@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Net;
 using System.Text;
+using System.Text.RegularExpressions;
 using Microsoft.Extensions.DependencyInjection;
 using Portaqor.Hosting;
 using Portaqor.IntegrationTests.PageCalls;
@@ -11,7 +12,7 @@ using Portaqor.Traverse;
 namespace Portaqor.IntegrationTests.Traverse;
 
 /// <summary><c>Portaqor:Disabled</c>: what a page, a system and an operator see, and what happens to jobs that are stored already.</summary>
-public sealed class DisabledTests(PostgresFixture postgres)
+public sealed partial class DisabledTests(PostgresFixture postgres)
 {
     private const string Key = "a-key-of-the-shop-with-32-characters";
 
@@ -90,8 +91,11 @@ public sealed class DisabledTests(PostgresFixture postgres)
             return (long)(await command.ExecuteScalarAsync(JobLab.Token))!;
         }
 
-        static string WithoutReference(string body) => System.Text.RegularExpressions.Regex.Replace(body, "\"reference\":\"[^\"]*\"", "");
+        static string WithoutReference(string body) => ReferencePattern().Replace(body, "");
     }
+
+    [GeneratedRegex("\"reference\":\"[^\"]*\"")]
+    private static partial Regex ReferencePattern();
 
     [Fact]
     public async Task Stored_jobs_wait_without_a_share_of_any_limit_and_go_on_when_the_type_is_back()

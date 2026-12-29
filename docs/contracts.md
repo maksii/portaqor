@@ -980,7 +980,7 @@ Choose a target and rule as for [operations](#operations). Jobs support most ope
 | `NotifyStarter(delivery)` or `NotifyStarter(options)` | Tell the starting contact. Default `job.ended` to one active tab. [Choose outcomes, name, delivery and fields](guides/jobs.md#clean-up-after-the-end) with `JobNoticeOptions` |
 | `EndAttempts(count)`, `EndLimits(timeLimit, runningPerSite)`, `EndRetryDelays(delays, jitter)` | Limits for the notice and hook together. Defaults are ten attempts, ten minutes each, general site limits and the usual retry delays |
 | `DiscardData(after, afterFailure)` | Remove the input, result and messages [soon after the job ends](guides/personal-data.md#data-of-jobs): after 10 minutes, or a day if it failed. `KeepData()` is the exception when the host calls `p.DiscardResults()` |
-| `OneAtATime(key)` | [One unfinished job for each key](#one-job-at-a-time) of its input, such as `input => input.OrderId` |
+| `OneAtATime(key)`, `OneAtATime(key, whenRunning)` | [One unfinished job for each key](#one-job-at-a-time) of its input, such as `input => input.OrderId` |
 | `Exclusive(name, key, whenBusy)` | [Never at the same time](#work-that-must-not-overlap) as other jobs and operations with this name and key |
 | `ReleaseLockWhileWaiting(inputs)` | Give up the key while waiting for the named inputs, or for all inputs when called without names. Reacquire it before resuming |
 | `ReleaseLockBeforeEndHandler()` | Allow later work to run alongside `OnEnded`. By default cleanup keeps the key |
@@ -996,7 +996,7 @@ handler.
 `.OneAtATime(input => input.OrderId)` allows one queued, running or waiting job for each order on a site.
 A unique index in PostgreSQL decides, so two starts at the same moment on two instances give one job.
 
-| Another start with the same key | Result |
+| Another start with the same key | Default result (`WhenRunning.Reuse`) |
 | --- | --- |
 | By a page whose user passes the job's `Watch` rule | Status 200 with `{ "id": "…", "existing": true }`, the ID of the running job. The page can follow it |
 | By any other page, also of another visitor | `conflict` without the ID |
@@ -1005,8 +1005,16 @@ A unique index in PostgreSQL decides, so two starts at the same moment on two in
 | By staff with **Retry** or **Resubmit** | A conflict. The failed job stays as it is |
 
 - The start rule comes first: a caller who may not start the job gets `denied` as before.
-- A start that gets the running job stores no job, file or audit entry. Its input is not compared with that of the
-  running job, so put everything into the key that makes the work different.
+- When a start returns the existing job, **the new input and file are discarded**. No second job, file or audit
+  entry is stored. The default compares only the key. Adding the selection to the key would allow different
+  selections to run together.
+- Use `.OneAtATime(input => input.OrderId, WhenRunning.RefuseDifferentInput)` to return `409 conflict` without
+  the job ID when the job version, typed JSON input, stored file name or file content differs. Object member
+  order does not matter. Array order does. The comparison uses the stored file size and SHA-256 digest.
+  A missing file record also prevents reuse. A handler gets `ErrorCode.Conflict` under the same conditions.
+- Use `WhenRunning.Refuse` to refuse all new starts on an occupied key, including identical input. This avoids
+  revealing a match to callers who can watch the job. A retry of the original request key and content still gets
+  its original answer. Schedules and staff actions keep the behavior above. Configure all instances alike.
 - A job stays the only one until it has ended. When its worker is lost, that is after its next attempt or, without attempts
   left, when Portaqor marks it as failed. A new start then works. A job cannot start its own successor with the same key.
 - The key is a text of at most 200 characters, compared exactly, or a GUID. A null or empty text does not limit that start.
@@ -1147,8 +1155,17 @@ When the answer arrives, the handler starts from the top. The wait returns the a
 sender in `From`. Portaqor keeps early answers. Each wait consumes one answer, so a second wait for the
 same name requires a second answer. If the deadline passes, the job fails with `input_deadline`.
 
-To go on without an answer, use `TryWaitForAsync`. It returns null after the deadline. To do something again
-later, use `DelayAsync`. Both free the worker, and finished steps are not repeated.
+To go on without an answer, use `TryWaitForAsync`. It returns null after the deadline.
+
+Use `DelayAsync` for a longer scheduled pause, **outside `StepAsync` only**. Each pause ends the attempt,
+frees the worker and adds timeline rows for the delay and the next attempt. The handler restarts from the top.
+Put earlier work in steps so it can reuse the results. Let `Portaqor.Traverse.JobSuspendedException` pass through
+any catch block. The engine ignores the handler result after suspension. Allow about 5 seconds as a practical
+minimum for planning.
+The queue is normally checked every second, so a shorter delay can resume sooner. A busy worker pool can take longer.
+
+Use `PollAsync` for status in another system. It records the answer under one step name, can make short probes
+in the same attempt and releases the worker for long pauses. Call it outside a step too.
 
 ```csharp
 p.Message<ApprovalNeeded>("case.approval-needed");
@@ -1175,19 +1192,16 @@ p.Job<None, None>("report.collect")
     .Allow(Rule.Systems())
     .Handle(async (context, _, cancel) =>
     {
-        for (var round = 1; round <= 144; round++)
-        {
-            if (await context.StepAsync($"look {round}", (_, stop) => IsReadyAsync(context, stop), cancel)) return None.Value;
-            await context.DelayAsync(TimeSpan.FromMinutes(10), cancel);
-        }
-
+        var ready = await context.PollAsync<bool>("ready", stop => IsReadyAsync(context, stop),
+            Backoff.Every(TimeSpan.FromMinutes(10)), TimeSpan.FromDays(1), cancel);
+        if (ready is true) return None.Value;
         throw new PermanentJobException("The report did not become ready.");
     });
 
-static async Task<bool> IsReadyAsync(JobContext context, CancellationToken cancel)
+static async Task<bool?> IsReadyAsync(JobContext context, CancellationToken cancel)
 {
     using var answer = await context.Service("reports").GetAsync(new Uri("daily", UriKind.Relative), cancel);
-    return answer.IsSuccessStatusCode;
+    return answer.IsSuccessStatusCode ? true : null;
 }
 
 public sealed record RemindManager(Guid CaseId);

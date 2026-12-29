@@ -45,7 +45,7 @@ internal sealed record StoredJob
     public const string ForAccess = $"SELECT {AccessColumns} FROM portaqor.job {OfIds}";
 
     /// <summary>
-    /// $2 environment, $3 site, $4 type and $5 key. A repeat start needs only the watch decision.
+    /// $2 environment, $3 site, $4 type and $5 key. A repeat start first needs the watch decision.
     /// A null ID means there are unchecked jobs from older instances and no known match.
     /// </summary>
     public const string Single = $"""
@@ -57,6 +57,18 @@ internal sealed record StoredJob
                 SELECT 1 FROM portaqor.job WHERE environment = $2 AND site = $3 AND job_type = $4 AND finished_at IS NULL AND NOT single_checked)
              ORDER BY id NULLS LAST LIMIT 1
           ) found LEFT JOIN portaqor.job USING (id)
+        """;
+
+    /// <summary>Only after Watch. Compare the typed input and the upload metadata in place, without reading the first file again.</summary>
+    public const string SameInput = """
+        SELECT EXISTS (
+            SELECT 1 FROM portaqor.job j
+             WHERE j.id = $1 AND j.input = $2 AND (
+                 (j.file_id IS NULL AND $3::text IS NULL)
+                 OR EXISTS (
+                     SELECT 1 FROM portaqor.temporary_file f
+                      WHERE f.id = j.file_id AND f.job_id = j.id AND f.environment = j.environment AND f.site = j.site
+                        AND f.name = $3 AND f.sha256 = $4 AND f.size_bytes = $5)))
         """;
 
     /// <summary>$5 type, $6 table and $7 ID of the record. Null does not limit the list.</summary>
@@ -155,14 +167,7 @@ internal sealed record StoredJob
             writer.WriteStartObject();
             writer.WriteString("id", reader.GetGuid(0));
             writer.WriteString("type", reader.GetString(2));
-            if (reader.Get<string>(8) is { } table)
-            {
-                writer.WriteStartObject("record");
-                writer.WriteString("table", table);
-                writer.WriteString("id", reader.GetGuid(9));
-                writer.WriteEndObject();
-            }
-
+            WriteRecord(writer, reader);
             writer.WriteString("state", state);
             writer.WriteNumber("version", reader.GetInt32(AccessColumnCount));
             if (!reader.IsDBNull(AccessColumnCount + 1)) writer.WriteNumber("percent", reader.GetInt16(AccessColumnCount + 1));
@@ -207,5 +212,16 @@ internal sealed record StoredJob
         // The result of a handler can already have the depth that the usual options allow.
         using var document = JsonDocument.Parse(buffer.GetBuffer().AsMemory(0, (int)buffer.Length), new JsonDocumentOptions { MaxDepth = 64 });
         return document.RootElement.Clone();
+    }
+
+    private static void WriteRecord(Utf8JsonWriter writer, NpgsqlDataReader reader)
+    {
+        if (reader.Get<string>(8) is { } table)
+        {
+            writer.WriteStartObject("record");
+            writer.WriteString("table", table);
+            writer.WriteString("id", reader.GetGuid(9));
+            writer.WriteEndObject();
+        }
     }
 }

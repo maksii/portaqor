@@ -159,6 +159,8 @@ internal sealed class JobDefinition : CallDefinition
     /// <summary>From <c>OneAtATime</c>. Consumer code.</summary>
     public Func<object, string?>? SingleKey { get; init; }
 
+    public WhenRunning WhenRunning { get; init; }
+
     /// <summary>From <c>DiscardData</c>. Null: the data stays as long as the job.</summary>
     public JobDataAge? Discards { get; init; }
 

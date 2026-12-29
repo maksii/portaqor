@@ -96,6 +96,17 @@ if (job.existing) progress.textContent = 'This export is already running.';
 await job.finished(state => { progress.textContent = state.step ?? state.state; });
 ```
 
+**When `job.existing` is true, the new input and uploaded file are discarded.** By default, only the key
+has to match. For example, another person's selection or file can be the one being processed.
+Keep the order ID as the key to prevent two imports for the same order. Choose how to handle a second start.
+
+- `.OneAtATime(input => input.OrderId, WhenRunning.RefuseDifferentInput)` returns HTTP 409 `conflict`
+  if the typed input, job version, uploaded file name or file content differs.
+- `.OneAtATime(input => input.OrderId, WhenRunning.Refuse)` returns the same conflict even for identical
+  input. Use this when a caller should learn nothing about whether the selection or file matched.
+
+A retry with the same request key and content still gets its original answer.
+
 ### Let other uploads run during a decision
 
 **By default `Exclusive` keeps the key throughout `WaitForAsync` and `TryWaitForAsync`.** One person taking
@@ -517,7 +528,8 @@ if (job) client.follow({ jobs: [job.id] }, { onJob: showExport });
 | --- | --- |
 | An approval or another answer | [`context.WaitForAsync`](../contracts.md#waiting-for-input), outside steps. The page calls `job.sendInput` |
 | To go on when nobody answers | [`context.TryWaitForAsync`](../contracts.md#waiting-for-input), which returns null after the deadline |
-| To look again later | [`context.DelayAsync`](../contracts.md#waiting-for-input), without holding a worker |
+| Check status in another system | [`context.PollAsync`](../contracts.md#waiting-for-input) with a backoff and deadline |
+| Schedule a longer pause | [`context.DelayAsync`](../contracts.md#waiting-for-input) outside `StepAsync` only. Allow about 5 seconds as a practical minimum. Each pause ends the attempt and adds timeline rows. The handler restarts from the top |
 | An uploaded file | `AcceptsFile`, see [Files](files.md#files-for-jobs) |
 | To wait for days after the file was used | [`context.ReleaseFileAsync`](../contracts.md#release-the-file-of-a-job) |
 | Another attempt at a certain time | [`RetryAfter`](../contracts.md#how-an-attempt-ends) of the exception |

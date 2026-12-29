@@ -232,6 +232,40 @@ public sealed class EngineDoubleTests
         public Task<Copied> HandleAsync(OperationContext context, None input, CancellationToken cancellationToken) => Task.FromResult(new Copied(label.Value));
     }
 
+    [Theory]
+    [InlineData(WhenRunning.Reuse)]
+    [InlineData(WhenRunning.RefuseDifferentInput)]
+    [InlineData(WhenRunning.Refuse)]
+    public async Task Duplicate_start_policies_cover_pending_inputs_and_uploaded_files(WhenRunning policy)
+    {
+        await using var engine = new EngineDouble(p =>
+        {
+            p.Job<Note, None>("send").WithoutRecord("test").Allow(Rule.SignedIn()).OneAtATime(_ => "same", policy)
+                .Handle((_, _, _) => Task.FromResult(None.Value));
+            p.Job<Note, None>("import").WithoutRecord("test").Allow(Rule.SignedIn()).OneAtATime(_ => "same", policy).AcceptsFile(1, ".txt")
+                .Handle((_, _, _) => Task.FromResult(None.Value));
+            p.Operation<None, None>("stage").WithoutRecord("test").Allow(Rule.SignedIn()).Handle(async (context, _, token) =>
+            {
+                var id = await context.Jobs.StartAsync("send", new Note("a"), token);
+                if (policy == WhenRunning.Reuse) Assert.Equal(id, await context.Jobs.StartAsync("send", new Note("b"), token));
+                else Assert.Equal(ErrorCode.Conflict, (await Assert.ThrowsAsync<PortaqorException>(() => context.Jobs.StartAsync("send", new Note("b"), token))).Code);
+                return None.Value;
+            });
+        });
+        await engine.CallAsync<None>("stage", cancellationToken: Cancel);
+        var first = Start("a", "foo.txt", "a");
+        foreach (var (selection, name, content) in new[] { ("a", "foo.txt", "a"), ("b", "foo.txt", "a"), ("a", "bar.txt", "a"), ("a", "foo.txt", "b") })
+        {
+            if (policy == WhenRunning.Reuse || policy == WhenRunning.RefuseDifferentInput && (selection, name, content) == ("a", "foo.txt", "a"))
+                Assert.Same(first, Start(selection, name, content));
+            else Assert.Equal(ErrorCode.Conflict, Assert.Throws<PortaqorException>(() => Start(selection, name, content)).Code);
+        }
+
+        Assert.Equal(2, engine.Jobs.Count);
+        JobDouble Start(string selection, string name, string content) =>
+            engine.StartJob("import", new Note(selection), new CallDouble { File = new PageFile(name, System.Text.Encoding.UTF8.GetBytes(content)) });
+    }
+
     [Fact]
     public async Task One_at_a_time_reuses_only_active_jobs_and_preserves_start_order()
     {

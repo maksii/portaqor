@@ -30,13 +30,17 @@ internal sealed class JobEndpoints(
 
     public void Map(IEndpointRouteBuilder endpoints)
     {
-        endpoints.MapGet("/v1/{site}/jobs", (HttpContext http) => edge.RunAsync(http, new PageRoute(CallKind.JobRequest, "jobs", Query: ListQuery), Bounded(ListAsync)));
+        endpoints.MapGet("/v1/{site}/jobs", ListJobsAsync);
         endpoints.MapGet("/v1/{site}/jobs/{id}", (HttpContext http) => edge.RunAsync(http, Route("job.read"), Bounded(ReadAsync)));
         endpoints.MapPost("/v1/{site}/job-starts/{type}", (HttpContext http) => edge.RunAsync(http, Route("job.recover"), Bounded(RecoverAsync)));
         endpoints.MapPost("/v1/{site}/jobs/{id}/cancel", (HttpContext http) => edge.RunAsync(http, Route("job.cancel"), Bounded(CancelAsync)));
         endpoints.MapPost("/v1/{site}/jobs/{id}/input", (HttpContext http) => edge.RunAsync(
             http, Route("job.input") with { BodyLimit = settings.Limits.BodyKb * 1024, VisitorBodyLimit = settings.Limits.BodyKb * 1024 }, Bounded(AnswerAsync)));
     }
+
+    // The page edge resolves the site from the route before dispatching the call.
+    private Task ListJobsAsync(HttpContext http) =>
+        edge.RunAsync(http, new PageRoute(CallKind.JobRequest, "jobs", Query: ListQuery), Bounded(ListAsync));
 
     /// <summary>
     /// The time limit of an operation holds for these calls too. Without it a page would wait for a Dataverse that says nothing, far longer

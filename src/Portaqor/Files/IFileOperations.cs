@@ -92,4 +92,4 @@ internal interface IReceivedFile : IAsyncDisposable
 }
 
 /// <remarks><c>Hash</c>: SHA-256 of the content.</remarks>
-internal sealed record StoredFile(Guid Id, string Name, byte[] Hash);
+internal sealed record StoredFile(Guid Id, string Name, byte[] Hash, long Size);

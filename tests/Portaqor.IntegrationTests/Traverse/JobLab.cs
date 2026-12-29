@@ -511,7 +511,7 @@ internal sealed class FakeFiles : IIncomingFiles
     {
         var id = Guid.CreateVersion7();
         Stored[id] = file.Name;
-        return Task.FromResult(new StoredFile(id, file.Name, [1]));
+        return Task.FromResult(new StoredFile(id, file.Name, [1], 1));
     }
 
     public void Attach(UnitOfWork work, Guid fileId, Guid jobId) => work.OnCommitted(() => Attached.Enqueue((fileId, jobId)));

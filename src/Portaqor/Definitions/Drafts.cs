@@ -155,6 +155,8 @@ internal sealed class CallDraft(PortaqorBuilder owner, DraftKind kind, string na
 
     public Func<object, string?>? SingleKey { get; set; }
 
+    public WhenRunning WhenRunning { get; set; }
+
     /// <summary>From <c>DiscardData</c>. <see cref="DiscardsResult"/> says whether it, <c>KeepData</c> or neither was called.</summary>
     public (TimeSpan? After, TimeSpan? AfterFailure) DataAge { get; set; }
 

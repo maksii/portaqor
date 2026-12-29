@@ -7,7 +7,7 @@ namespace Portaqor.Testing;
 internal sealed class MemoryLocks
 {
     private readonly Lock _lock = new();
-    private readonly Dictionary<string, Guid> _holders = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Guid> _holders = [];
 
     /// <summary>The lock that this input needs. It belongs to the environment, like the rows. Null: none.</summary>
     public static string? KeyOf(CallDefinition definition, object input) =>

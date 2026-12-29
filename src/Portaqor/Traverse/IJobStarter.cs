@@ -101,6 +101,15 @@ internal sealed record JobStart
     /// <summary>Takes the lock and counts the unfinished jobs of the originator in the same transaction.</summary>
     public bool CheckLimit { get; init; }
 
+    /// <summary>For starts pending in one unit of work. Compare typed JSON as PostgreSQL does, ignoring object member order.</summary>
+    internal static bool SameInput(byte[] first, byte[] next)
+    {
+        if (first.AsSpan().SequenceEqual(next)) return true;
+        using var left = System.Text.Json.JsonDocument.Parse(first);
+        using var right = System.Text.Json.JsonDocument.Parse(next);
+        return System.Text.Json.JsonElement.DeepEquals(left.RootElement, right.RootElement);
+    }
+
     /// <summary>A job that the originator of a call starts.</summary>
     public static JobStart For(CallState call, Definitions.JobDefinition job, object input, Guid? fileId = null) => new()
     {

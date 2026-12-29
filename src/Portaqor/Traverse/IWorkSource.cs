@@ -169,5 +169,11 @@ internal interface IJobRun
     void PartlySucceeded(IReadOnlyCollection<ItemFailure> failures);
 }
 
-/// <summary>Ends the attempt because the job waits. Whatever the handler does afterwards is ignored.</summary>
-internal sealed class JobSuspendedException() : Exception("The job waits. Let this exception pass.");
+/// <summary>
+/// Portaqor ends this attempt because the job is waiting. Let this exception pass through the handler.
+/// The job will resume in another attempt. The result of a handler that catches it is ignored.
+/// </summary>
+public sealed class JobSuspendedException : Exception
+{
+    internal JobSuspendedException() : base("The job waits. Let this exception pass.") { }
+}
