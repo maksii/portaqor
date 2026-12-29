@@ -238,17 +238,24 @@ internal sealed class DataverseWriter(DataverseClient client, DataverseReader re
             {
                 if (cause.MayBeDone || exception.Code is ErrorCode.Unavailable) return await VerifyAsync(sender, table, rows, bulk, exception, cancellationToken);
                 isRepeated = bulk is Bulk.Create && table.IsElastic;
-                if (cause.Status is HttpStatusCode.MethodNotAllowed || (bulk is Bulk.Create && cause.Status is HttpStatusCode.NotFound)) _withoutBulk.TryAdd((sender.Environment, table.Name), true);
+                if (BulkUnsupported(cause, bulk)) _withoutBulk.TryAdd((sender.Environment, table.Name), true);
             }
         }
 
         var results = await WriteBatchAsync(sender, table, rows, bulk, cancellationToken);
-        if (!isRepeated) return results;
+        if (isRepeated) await CheckRepeatedCreatesAsync(sender, table, rows, results, cancellationToken);
+        return results;
+    }
+
+    private static bool BulkUnsupported(DataverseException cause, Bulk bulk) =>
+        cause.Status is HttpStatusCode.MethodNotAllowed || (bulk is Bulk.Create && cause.Status is HttpStatusCode.NotFound);
+
+    private async Task CheckRepeatedCreatesAsync(DataverseSender sender, TableInfo table, RowToWrite[] rows, PortaqorException?[] results, CancellationToken cancellationToken)
+    {
         // The good rows of the message are there, and the second request is refused for them. Portaqor made their IDs, so nobody else has them.
         var refused = Enumerable.Range(0, rows.Length).Where(i => results[i] is { Code: not ErrorCode.Unavailable }).ToList();
         if (refused.Count > 0 && await FindAsync(sender, table, [.. refused.Select(i => rows[i].Id)], cancellationToken) is { } found)
             foreach (var i in refused.Where(i => found.Contains(rows[i].Id))) results[i] = null;
-        return results;
     }
 
     private async Task<PortaqorException?[]> WriteBatchAsync(DataverseSender sender, TableInfo table, RowToWrite[] rows, Bulk bulk, CancellationToken cancellationToken)

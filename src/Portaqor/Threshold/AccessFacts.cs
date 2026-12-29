@@ -152,10 +152,7 @@ internal sealed class AccessFacts : IDisposable
         if (table == "contact")
         {
             if (names is null || names.Any(name => name is "parentcustomerid" or "statecode" || IsRoleLink(name) || paths.Any(path => path.Value.StartsWith(name))))
-            {
-                if (id is { } contact) ClearContact(environment, contact);
-                else ClearSites(environment);
-            }
+                ClearContacts(environment, id);
         }
         else if (IsPermissionTable(table) || names?.Any(IsRoleLink) == true || (table == "systemuser" && names?.Contains("isdisabled") != false))
         {
@@ -188,6 +185,12 @@ internal sealed class AccessFacts : IDisposable
         table is "powerpagecomponent" or "powerpagesite" or "powerpagesusermapping" or "systemuserroles" or "adx_website" or "adx_webrole" or "adx_entitypermission";
 
     private static bool IsRoleLink(string name) => name is "powerpagecomponent_mspp_webrole_contact" or "adx_webrole_contact" or "adx_entitypermission_webrole" or "systemuserroles_association";
+
+    private void ClearContacts(EnvironmentRuntime environment, Guid? id)
+    {
+        if (id is { } contact) ClearContact(environment, contact);
+        else ClearSites(environment);
+    }
 
     private void ClearSites(EnvironmentRuntime environment)
     {

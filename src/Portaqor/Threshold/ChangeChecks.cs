@@ -98,18 +98,7 @@ internal sealed class ChangeChecks(WriteRules write, RuleReader rules, RowAccess
         foreach (var (rowsBefore, rowsAfter) in Pairs(waysBefore, waysAfter))
         {
             if (secured is not null && rowsBefore.As is null) continue;
-            var linked = Linked(check, rowsBefore);
-            var others = new List<(LinkRule Link, RowQuestion Question)>();
-            foreach (var name in links)
-            {
-                foreach (var target in new[] { changed[name], check.Row.Values.Values[name] }.OfType<RowReference>())
-                {
-                    var link = data.Lookups.FirstOrDefault(link => link.Name == name && link.Table == target.Table)
-                        ?? throw WriteRules.Denied($"{data.Label}: '{name}' points to a row of '{target.Table}', which is not declared with Lookup.");
-                    others.Add((link, await linked.QuestionAsync(link, target.Id, cancellationToken)));
-                }
-            }
-
+            var others = await LookupQuestionsAsync(check, rowsBefore, changed, links, cancellationToken);
             var way = rowsBefore;
             LinkRule? refused = null;
             var holds = await questions.HoldsAsync(
@@ -133,6 +122,26 @@ internal sealed class ChangeChecks(WriteRules write, RuleReader rules, RowAccess
             from other in after
             where one.As == other.As
             select (one, other);
+    }
+
+    // Check both the old and new targets of every changed lookup.
+    private async ValueTask<List<(LinkRule Link, RowQuestion Question)>> LookupQuestionsAsync(
+        Check check, RowWay rowsBefore, Dictionary<string, object?> changed, List<string> links, CancellationToken cancellationToken)
+    {
+        var data = check.Data;
+        var linked = Linked(check, rowsBefore);
+        var others = new List<(LinkRule Link, RowQuestion Question)>();
+        foreach (var name in links)
+        {
+            foreach (var target in new[] { changed[name], check.Row.Values.Values[name] }.OfType<RowReference>())
+            {
+                var link = data.Lookups.FirstOrDefault(link => link.Name == name && link.Table == target.Table)
+                    ?? throw WriteRules.Denied($"{data.Label}: '{name}' points to a row of '{target.Table}', which is not declared with Lookup.");
+                others.Add((link, await linked.QuestionAsync(link, target.Id, cancellationToken)));
+            }
+        }
+
+        return others;
     }
 
     private async Task<CheckedRow> CurrentAsync(Check check, Privilege privileges, CancellationToken cancellationToken)

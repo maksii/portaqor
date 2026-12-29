@@ -58,44 +58,61 @@ internal sealed class NamesCheck(ITableCatalog catalog, Registrations registrati
 
     public async Task CheckAsync(StartupReport report, EnvironmentRuntime environment, CancellationToken cancellationToken)
     {
-        var mistakes = new List<string>();
-        var unknown = new SortedSet<string>(StringComparer.Ordinal);
+        var review = new MetadataReview(catalog, environment, cancellationToken);
         var registered = RuleOnRows.Registered(registrations, environment).Select(entry => entry.Data).ToList();
         await catalog.WarmAsync(environment, registered.SelectMany(TablesOf), cancellationToken);
-        foreach (var data in registered.Where(data => data.Table is not null)) await CheckAsync(data);
+        foreach (var data in registered.Where(data => data.Table is not null)) await review.CheckAsync(data);
         foreach (var files in registrations.Files.Values.Where(files => registered.Any(data => files.Notes.Values.Contains(data))))
-        {
-            if (await TableAsync($"files {files.Name}", files.Table) is not { } table || await TableAsync($"files {files.Name}", DataRules.Notes) is not { } notes) continue;
-            if (!notes.TryGetColumn("objectid", out var record) || !record.Targets.Contains(table.Name)) mistakes.Add($"files {files.Name}: '{table.Name}' has no notes. Enable attachments for this table.");
-        }
-
+            await review.FilesAsync(files);
         foreach (var catchUp in registrations.CatchUps.Values.Where(catchUp => catchUp.Sites.Any(environment.Sites.Contains)))
-        {
-            var label = $"catch-up {catchUp.Name}";
-            if (await TableAsync(label, catchUp.Table) is not { } table) continue;
-            foreach (var column in catchUp.Reads) Readable(label, table, column);
-            if (!table.TracksChanges) mistakes.Add($"{label}: change tracking is off for '{table.Name}'. Switch it on in Dataverse.");
-        }
+            await review.CatchUpAsync(catchUp);
+        if (registrations.ContactCards is { } cards) await review.CardsAsync(cards);
+        review.Report(report);
 
-        if (registrations.ContactCards is { } cards && await TableAsync("ContactCards", "contact") is { } contacts)
+        foreach (var table in registrations.Stamps.Values.Select(stamp => stamp.Table))
         {
-            foreach (var column in cards.Columns.Order(StringComparer.Ordinal)) Readable("ContactCards", contacts, column);
-        }
-
-        foreach (var mistake in mistakes.Distinct(StringComparer.Ordinal)) report.Error(mistake);
-        // No mistake: Dataverse refuses every change with a version when the table has none.
-        if (unknown.Count > 0) report.Warning($"The metadata does not say whether the rows of these tables have versions: {string.Join(", ", unknown)}. If they have none, Dataverse refuses to change them.");
-
-        foreach (var stamp in registrations.Stamps.Values)
-        {
-            if (await catalog.FindAsync(environment, stamp.Table, cancellationToken) is not null) continue;
+            if (await catalog.FindAsync(environment, table, cancellationToken) is not null) continue;
             // Another environment can have the table.
-            var text = $"StampOriginator({stamp.Table}): the table does not exist.";
+            var text = $"StampOriginator({table}): the table does not exist.";
             if (sites.Environments.Count == 1) report.Error(text);
             else report.Warning(text);
         }
+    }
 
-        async Task CheckAsync(DataRules data)
+    private sealed class MetadataReview(ITableCatalog catalog, EnvironmentRuntime environment, CancellationToken cancellationToken)
+    {
+        private readonly List<string> _mistakes = [];
+        private readonly SortedSet<string> _unknown = [with(StringComparer.Ordinal)];
+
+        public void Report(StartupReport report)
+        {
+            foreach (var mistake in _mistakes.Distinct(StringComparer.Ordinal)) report.Error(mistake);
+            // No mistake: Dataverse refuses every change with a version when the table has none.
+            if (_unknown.Count > 0) report.Warning($"The metadata does not say whether the rows of these tables have versions: {string.Join(", ", _unknown)}. If they have none, Dataverse refuses to change them.");
+        }
+
+        public async Task FilesAsync(FilesDefinition files)
+        {
+            var label = $"files {files.Name}";
+            if (await TableAsync(label, files.Table) is not { } table || await TableAsync(label, DataRules.Notes) is not { } notes) return;
+            if (!notes.TryGetColumn("objectid", out var record) || !record.Targets.Contains(table.Name)) _mistakes.Add($"{label}: '{table.Name}' has no notes. Enable attachments for this table.");
+        }
+
+        public async Task CatchUpAsync(CatchUpDefinition catchUp)
+        {
+            var label = $"catch-up {catchUp.Name}";
+            if (await TableAsync(label, catchUp.Table) is not { } table) return;
+            foreach (var column in catchUp.Reads) Readable(label, table, column);
+            if (!table.TracksChanges) _mistakes.Add($"{label}: change tracking is off for '{table.Name}'. Switch it on in Dataverse.");
+        }
+
+        public async Task CardsAsync(ContactCardDefinition cards)
+        {
+            if (await TableAsync("ContactCards", "contact") is not { } contacts) return;
+            foreach (var column in cards.Columns.Order(StringComparer.Ordinal)) Readable("ContactCards", contacts, column);
+        }
+
+        public async Task CheckAsync(DataRules data)
         {
             if (await TableAsync(data.Label, data.Table!) is not { } table) return;
             foreach (var column in data.Reads) Readable(data.Label, table, column);
@@ -109,35 +126,40 @@ internal sealed class NamesCheck(ITableCatalog catalog, Registrations registrati
             foreach (var column in data.Lookups.Select(link => link.Name).Concat(data.Under is { } under ? [under.Column] : [])) Writable(data, table, column, onlyLookup: true);
             foreach (var other in data.Lookups.Concat(data.Links).Select(link => link.Table).Concat(data.Under is { } parent ? [parent.Table] : [])) await TableAsync(data.Label, other);
 
-            var changes = data.Named & (Privilege.Create | Privilege.Write | Privilege.Delete);
-            if (changes is Privilege.None) return;
-            if (table.IsVirtual) mistakes.Add($"{data.Label}: '{table.Name}' is a virtual table and is only read.");
-            else if (table.HasVersions is false && (changes & (Privilege.Write | Privilege.Delete)) != 0)
-                mistakes.Add($"{data.Label}: rows of '{table.Name}' have no versions, so a change by somebody else would not be noticed. They are only read and created.");
-            else if (table.HasVersions is null && (changes & (Privilege.Write | Privilege.Delete)) != 0)
-                unknown.Add(table.Name);
+            CheckVersions(data, table);
         }
 
-        async ValueTask<TableInfo?> TableAsync(string label, string name)
+        private void CheckVersions(DataRules data, TableInfo table)
+        {
+            var changes = data.Named & (Privilege.Create | Privilege.Write | Privilege.Delete);
+            if (changes is Privilege.None) return;
+            if (table.IsVirtual) _mistakes.Add($"{data.Label}: '{table.Name}' is a virtual table and is only read.");
+            else if (table.HasVersions is false && (changes & (Privilege.Write | Privilege.Delete)) != 0)
+                _mistakes.Add($"{data.Label}: rows of '{table.Name}' have no versions, so a change by somebody else would not be noticed. They are only read and created.");
+            else if (table.HasVersions is null && (changes & (Privilege.Write | Privilege.Delete)) != 0)
+                _unknown.Add(table.Name);
+        }
+
+        private async ValueTask<TableInfo?> TableAsync(string label, string name)
         {
             var table = await catalog.FindAsync(environment, name, cancellationToken);
-            if (table is null) mistakes.Add($"{label}: the table '{name}' does not exist, or the application user may not read its definition.");
+            if (table is null) _mistakes.Add($"{label}: the table '{name}' does not exist, or the application user may not read its definition.");
             return table;
         }
 
-        void Readable(string label, TableInfo table, string column)
+        private void Readable(string label, TableInfo table, string column)
         {
-            if (!table.TryGetColumn(column, out var info)) mistakes.Add($"{label}: '{table.Name}' has no column '{column}'.");
-            else if (!info.CanRead || info.Kind is ColumnKind.Other) mistakes.Add($"{label}: the column '{column}' of '{table.Name}' has a type that cannot be read.");
+            if (!table.TryGetColumn(column, out var info)) _mistakes.Add($"{label}: '{table.Name}' has no column '{column}'.");
+            else if (!info.CanRead || info.Kind is ColumnKind.Other) _mistakes.Add($"{label}: the column '{column}' of '{table.Name}' has a type that cannot be read.");
         }
 
-        void Writable(DataRules data, TableInfo table, string column, bool onlyLookup)
+        private void Writable(DataRules data, TableInfo table, string column, bool onlyLookup)
         {
-            if (!table.TryGetColumn(column, out var info)) mistakes.Add($"{data.Label}: '{table.Name}' has no column '{column}'.");
+            if (!table.TryGetColumn(column, out var info)) _mistakes.Add($"{data.Label}: '{table.Name}' has no column '{column}'.");
             // A wrong kind of declaration is a mistake that the check of the permissions explains.
             else if (onlyLookup != info.Kind is ColumnKind.Lookup) return;
             else if (info.Kind is ColumnKind.Other || !(data.Target is TargetKind.Create ? info.CanCreate : info.CanUpdate))
-                mistakes.Add($"{data.Label}: the column '{column}' of '{table.Name}' cannot be written.");
+                _mistakes.Add($"{data.Label}: the column '{column}' of '{table.Name}' cannot be written.");
         }
     }
 

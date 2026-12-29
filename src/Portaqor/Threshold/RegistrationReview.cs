@@ -16,17 +16,7 @@ internal sealed class RegistrationReview(AccessFacts facts, AccessColumns column
     {
         var mistakes = new List<string>();
         var used = RuleOnRows.In(registrations, environment).ToList();
-        foreach (var (data, _) in RuleOnRows.Registered(registrations, environment))
-        {
-            // Whether tables and columns exist at all is the check before this one.
-            if (data.Table is not { } name || await catalog.FindAsync(environment, name, cancellationToken) is not { } table) continue;
-            foreach (var column in data.Writes.Where(column => table.TryGetColumn(column, out var info) && info.Kind is ColumnKind.Lookup))
-                mistakes.Add($"{data.Label}: '{column}' is a lookup. Declare it with Lookup and not with Writes, so that both rows are checked.");
-            foreach (var link in data.Lookups.Where(link => !PointsTo(table, link.Name, link.Table))) mistakes.Add($"{data.Label}: '{link.Name}' of '{name}' is no lookup to '{link.Table}'.");
-            if (data.Under is { } under && !PointsTo(table, under.Column, under.Table)) mistakes.Add($"{data.Label}: '{under.Column}' of '{name}' is no lookup to '{under.Table}'.");
-            foreach (var link in data.Links.Where(link => !Connects(table, link.Name, link.Table)))
-                mistakes.Add($"{data.Label}: '{link.Name}' is no many-to-many relationship between '{name}' and '{link.Table}'. For a lookup use Lookup.");
-        }
+        await CheckLinksAsync(environment, mistakes, cancellationToken);
 
         foreach (var (table, column, label) in used.SelectMany(rule => rule.Rule.SelfAndParts().OfType<CustomRule>().SelectMany(custom => custom.DecidesBy.Select(column => (rule.Table, column, rule.Data.Label)))).Distinct())
         {
@@ -45,16 +35,27 @@ internal sealed class RegistrationReview(AccessFacts facts, AccessColumns column
         foreach (var name in registrations.AccessPaths.Keys.Where(name => paths.Contains(name) || (environment.Primary && !IsUsedAnywhere(name))))
             mistakes.AddRange((await facts.PathAsync(environment, name, cancellationToken)).Problems);
 
-        foreach (var stamp in registrations.Stamps.Values)
+        await CheckStampsAsync(environment, (name, table, column) =>
         {
-            if (await catalog.FindAsync(environment, stamp.Table, cancellationToken) is not { } table) continue;
-            foreach (var column in new[] { stamp.OnCreate, stamp.OnUpdate }.OfType<string>().Distinct())
-            {
-                if (OriginatorStamp.Problem(table, column) is { } problem) mistakes.Add($"StampOriginator({stamp.Table}): {problem}");
-            }
-        }
+            if (OriginatorStamp.Problem(table, column) is { } problem) mistakes.Add($"StampOriginator({name}): {problem}");
+        }, cancellationToken);
 
         return [.. mistakes.Distinct(StringComparer.Ordinal)];
+    }
+
+    private async Task CheckLinksAsync(EnvironmentRuntime environment, List<string> mistakes, CancellationToken cancellationToken)
+    {
+        foreach (var (data, _) in RuleOnRows.Registered(registrations, environment))
+        {
+            // Whether tables and columns exist at all is the check before this one.
+            if (data.Table is not { } name || await catalog.FindAsync(environment, name, cancellationToken) is not { } table) continue;
+            foreach (var column in data.Writes.Where(column => table.TryGetColumn(column, out var info) && info.Kind is ColumnKind.Lookup))
+                mistakes.Add($"{data.Label}: '{column}' is a lookup. Declare it with Lookup and not with Writes, so that both rows are checked.");
+            foreach (var link in data.Lookups.Where(link => !PointsTo(table, link.Name, link.Table))) mistakes.Add($"{data.Label}: '{link.Name}' of '{name}' is no lookup to '{link.Table}'.");
+            if (data.Under is { } under && !PointsTo(table, under.Column, under.Table)) mistakes.Add($"{data.Label}: '{under.Column}' of '{name}' is no lookup to '{under.Table}'.");
+            foreach (var link in data.Links.Where(link => !Connects(table, link.Name, link.Table)))
+                mistakes.Add($"{data.Label}: '{link.Name}' is no many-to-many relationship between '{name}' and '{link.Table}'. For a lookup use Lookup.");
+        }
     }
 
     /// <summary>
@@ -96,16 +97,22 @@ internal sealed class RegistrationReview(AccessFacts facts, AccessColumns column
             if (DeletesUnconfirmed(data) && AccessColumns.RemovedWith(decide, table) is { } more) found.Add($"{data.Label}: {more}. When that is intended, add DeletesChildRows.");
         }
 
+        await CheckStampsAsync(environment, (name, table, column) =>
+        {
+            if (AccessColumns.Decides(decide, table, column) is { } what) found.Add(OriginatorStamp.Decides(name, column, what));
+        }, cancellationToken);
+
+        return [.. found.Distinct(StringComparer.Ordinal)];
+    }
+
+    private async Task CheckStampsAsync(EnvironmentRuntime environment, Action<string, TableInfo, string> check, CancellationToken cancellationToken)
+    {
         foreach (var stamp in registrations.Stamps.Values)
         {
             if (await catalog.FindAsync(environment, stamp.Table, cancellationToken) is not { } table) continue;
             foreach (var column in new[] { stamp.OnCreate, stamp.OnUpdate }.OfType<string>().Distinct())
-            {
-                if (AccessColumns.Decides(decide, table, column) is { } what) found.Add(OriginatorStamp.Decides(stamp.Table, column, what));
-            }
+                check(stamp.Table, table, column);
         }
-
-        return [.. found.Distinct(StringComparer.Ordinal)];
     }
 
     /// <summary>Tells staff what a refresh has shown.</summary>

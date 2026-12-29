@@ -81,8 +81,12 @@ internal sealed class CallerReader(AccessFacts facts, TimeProvider time)
         for (var i = 0; i < keys.Length; i++)
         {
             var contact = contacts[keys[i]];
-            result[i] = [];
-            if (!contact.IsActive || site.Refusal is not null) continue;
+            if (!contact.IsActive || site.Refusal is not null)
+            {
+                result[i] = [];
+                continue;
+            }
+
             var roles = site.RolesOf(contact.AssignedRoles);
             result[i] = [.. names.Where(name => site.HasRole(roles, name))];
         }

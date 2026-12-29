@@ -63,7 +63,7 @@ internal sealed partial class AccessControl(
     public async Task<IReadOnlyList<ScopeAnswer>> DecideScopesAsync(CallState call, IReadOnlyList<(ScopeDefinition Scope, ScopeKey Key)> scopes, TimeSpan maxAge, string?[]? reasons, CancellationToken cancellationToken)
     {
         using var measurement = call.Timings.Measure(CallPart.Authorization);
-        var answers = new ScopeAnswer[scopes.Count];
+        var answers = new ScopeResults(new ScopeAnswer[scopes.Count], reasons);
         var asked = Enumerable.Range(0, scopes.Count).Where(i => scopes[i].Scope.IsOn(call.Site) && scopes[i].Scope.Accepts(scopes[i].Key)).ToList();
         Caller caller;
         try
@@ -72,47 +72,55 @@ internal sealed partial class AccessControl(
         }
         catch (PortaqorException exception) when (!CallerReader.IsRefusal(exception))
         {
-            foreach (var i in asked) Answer(i, ScopeAnswer.Unknown, exception.Message);
-            return answers;
+            foreach (var i in asked) answers.Set(i, ScopeAnswer.Unknown, exception.Message);
+            return answers.Values;
         }
 
         foreach (var group in asked.GroupBy(i => scopes[i].Scope))
         {
             try
             {
-                if (group.Key.Data.Table is null)
-                {
-                    foreach (var i in group)
-                    {
-                        var (answer, reason) = await DecideKeyAsync(caller, group.Key.Data, scopes[i].Key.Value, cancellationToken);
-                        Answer(i, answer, reason);
-                    }
-
-                    continue;
-                }
-
-                var ids = group.ToDictionary(i => i, i => Guid.ParseExact(scopes[i].Key.Value, "D"));
-                var why = reasons is null ? null : new Dictionary<Guid, string>();
-                var visible = await rows.VisibleAsync(caller, group.Key.Data, [.. ids.Values.Distinct()], why, cancellationToken);
-                foreach (var (i, id) in ids) Answer(i, visible.Contains(id) ? ScopeAnswer.Allowed : ScopeAnswer.Refused, why?.GetValueOrDefault(id));
+                await DecideGroupAsync(caller, scopes, group, answers, cancellationToken);
             }
             catch (PortaqorException exception) when (!CallerReader.IsRefusal(exception))
             {
-                foreach (var i in group) Answer(i, ScopeAnswer.Unknown, exception.Message);
+                foreach (var i in group) answers.Set(i, ScopeAnswer.Unknown, exception.Message);
             }
             catch (Exception exception) when (exception is not OperationCanceledException)
             {
                 LogScopeFailed(logger, group.Key.Name, redactor.Describe(exception));
-                foreach (var i in group) Answer(i, ScopeAnswer.Refused, "The rule of the scope failed.");
+                foreach (var i in group) answers.Set(i, ScopeAnswer.Refused, "The rule of the scope failed.");
             }
         }
 
-        return answers;
+        return answers.Values;
+    }
 
-        void Answer(int index, ScopeAnswer answer, string? reason)
+    private async ValueTask DecideGroupAsync(Caller caller, IReadOnlyList<(ScopeDefinition Scope, ScopeKey Key)> scopes, IGrouping<ScopeDefinition, int> group, ScopeResults answers, CancellationToken cancellationToken)
+    {
+        if (group.Key.Data.Table is null)
         {
-            answers[index] = answer;
-            if (reasons is not null && answer is not ScopeAnswer.Allowed) reasons[index] = reason;
+            foreach (var i in group)
+            {
+                var (answer, reason) = await DecideKeyAsync(caller, group.Key.Data, scopes[i].Key.Value, cancellationToken);
+                answers.Set(i, answer, reason);
+            }
+
+            return;
+        }
+
+        var ids = group.ToDictionary(i => i, i => Guid.ParseExact(scopes[i].Key.Value, "D"));
+        var why = answers.Reasons is null ? null : new Dictionary<Guid, string>();
+        var visible = await rows.VisibleAsync(caller, group.Key.Data, [.. ids.Values.Distinct()], why, cancellationToken);
+        foreach (var (i, id) in ids) answers.Set(i, visible.Contains(id) ? ScopeAnswer.Allowed : ScopeAnswer.Refused, why?.GetValueOrDefault(id));
+    }
+
+    private readonly record struct ScopeResults(ScopeAnswer[] Values, string?[]? Reasons)
+    {
+        public void Set(int index, ScopeAnswer answer, string? reason)
+        {
+            Values[index] = answer;
+            if (Reasons is not null && answer is not ScopeAnswer.Allowed) Reasons[index] = reason;
         }
     }
 

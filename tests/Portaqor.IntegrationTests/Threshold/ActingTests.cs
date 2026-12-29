@@ -75,7 +75,8 @@ public sealed class ActingTests : IAsyncLifetime
         var shared = _d.Add("smp_case", new { smp_title = "shared", smp_accountid = _north });
         var rules = Ask.Rules(Rule.Baseline(), Privilege.Read, target: TargetKind.List);
 
-        Assert.Equal(new HashSet<Guid> { _ofAda, shared }, (await RowsAsync(rules)).ToHashSet());
+        HashSet<Guid> expected = [_ofAda, shared];
+        Assert.Equal(expected, (await RowsAsync(rules)).ToHashSet());
         Assert.Equal([_ofAda], await RowsAsync(rules with { Also = Privilege.Write }));
 
         async Task<List<Guid>> RowsAsync(DataRules rules)

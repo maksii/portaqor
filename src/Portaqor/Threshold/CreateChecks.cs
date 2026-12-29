@@ -29,21 +29,7 @@ internal sealed class CreateChecks(
         var table = await write.TableAsync(caller.Call, name, cancellationToken);
         var lookups = new List<LinkRule>();
         var row = new Dictionary<string, object?>(StringComparer.Ordinal);
-        foreach (var (column, value) in values)
-        {
-            var target = value;
-            if (table.TryGetColumn(column, out var info) && info.Kind is ColumnKind.Lookup)
-            {
-                // An empty lookup is one that the new row does not have.
-                if (value is null) continue;
-                if (value is Guid id)
-                    target = info.Targets is [var only] ? new RowReference(only, id) : throw new InvalidOperationException($"MayCreate: '{column}' of '{name}' leads to several tables. Use a RowReference.");
-                if (target is RowReference { Id: var named } && named == Guid.Empty) return $"'{column}' names no row.";
-                if (target is RowReference parent) lookups.Add(new LinkRule(column, parent.Table, null, Rule.Baseline()));
-            }
-
-            row.Add(column, target);
-        }
+        if (CollectLookups(table, name, values, row, lookups) is { } problem) return problem;
 
         var data = new DataRules
         {
@@ -65,6 +51,34 @@ internal sealed class CreateChecks(
             var other => throw other,
         };
     }
+
+    private static string? CollectLookups(TableInfo table, string name, IReadOnlyDictionary<string, object?> values, Dictionary<string, object?> row, List<LinkRule> lookups)
+    {
+        foreach (var (column, value) in values)
+        {
+            if (!table.TryGetColumn(column, out var info) || info.Kind is not ColumnKind.Lookup)
+            {
+                row.Add(column, value);
+                continue;
+            }
+
+            // An empty lookup is one that the new row does not have.
+            if (value is null) continue;
+            var target = value is Guid id ? LookupTarget(name, column, info, id) : value;
+            if (target is RowReference parent)
+            {
+                if (parent.Id == Guid.Empty) return $"'{column}' names no row.";
+                lookups.Add(new LinkRule(column, parent.Table, null, Rule.Baseline()));
+            }
+
+            row.Add(column, target);
+        }
+
+        return null;
+    }
+
+    private static RowReference LookupTarget(string name, string column, ColumnInfo info, Guid id) =>
+        info.Targets is [var only] ? new RowReference(only, id) : throw new InvalidOperationException($"MayCreate: '{column}' of '{name}' leads to several tables. Use a RowReference.");
 
     private async Task<IReadOnlyList<CreateAnswer>> CheckAsync(
         Caller caller, DataRules data, TableInfo table, List<Dictionary<string, object?>> declared, CancellationToken cancellationToken)
