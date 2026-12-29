@@ -183,13 +183,15 @@ public sealed class AskingTests(PostgresFixture postgres)
     [Fact]
     public async Task The_deadline_counts_from_the_first_question_also_after_a_failed_attempt_and_no_answer_stays_no_answer()
     {
-        var clock = System.Diagnostics.Stopwatch.StartNew();
+        // Started by the first question, so that the start of the database and the host does not count.
+        var clock = new System.Diagnostics.Stopwatch();
         var (lab, id) = await RunAsync(async (context, stop) =>
         {
             var answer = await context.PollAsync(
                 "shipped",
                 _ =>
                 {
+                    clock.Start();
                     _seen.Enqueue("ask");
                     if (Count("ask") == 2) throw new PortaqorException(ErrorCode.Conflict, "A failed attempt.") { RetryAfter = TimeSpan.FromSeconds(1) };
                     if (Count("ask") == 3) throw new PortaqorException(ErrorCode.Unavailable, "Counts as no answer yet.");
