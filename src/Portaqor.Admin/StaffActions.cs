@@ -214,7 +214,7 @@ internal sealed partial class StaffActions(
                 var count = FormattableString.Invariant($"{page.Rows.Count:N0} {(page.Rows.Count == 1 ? "row" : "rows")}");
                 var file = new StaffFile(
                     $"portaqor-{list.Name}-{time.GetUtcNow():yyyyMMdd-HHmmss}.{(isCsv ? "csv" : "json")}", isCsv ? "text/csv;charset=utf-8" : "application/json",
-                    isCsv ? StaffData.ToCsv(page.Rows, list.Fields) : StaffData.ToJson(page.Rows, list.Fields).ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+                    isCsv ? StaffData.ToCsv(page.Rows, list.Fields) : StaffData.JsonFile(page.Rows, list.Fields));
                 return new StaffResult(page.HasMore ? $"Exported the newest {count}. Older rows match too: choose an earlier end of the period to export them." : $"Exported {count}.", File: file);
             },
         });

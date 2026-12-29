@@ -11,6 +11,31 @@ public sealed class PortalCheckTests(PostgresFixture postgres)
     private const string Policy = "HTTP/Content-Security-Policy";
     private const string Url = "https://api.example.com";
 
+    [Fact]
+    public async Task A_slow_portal_does_not_block_the_checks_of_the_other_sites()
+    {
+        await using var world = await Threshold.AccessWorld.StartAsync(portals: [new("customers"), new("partners"), new("sales")]);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var asked = 0;
+        world.Dataverse.Faults.Add(Fault.Until(release.Task), request =>
+        {
+            if (request.Table != "adx_sitesetting") return false;
+            return Interlocked.Increment(ref asked) == 1;
+        });
+        var reading = world.Get<PortalCheck>().RunAsync(new Uri(Url), TestContext.Current.CancellationToken);
+        try
+        {
+            await Eventually.TrueAsync(() => Volatile.Read(ref asked) >= 2, TimeSpan.FromSeconds(5), "another portal before the first answers");
+        }
+        finally
+        {
+            release.TrySetResult();
+            var (faults, open) = await reading;
+            Assert.Empty(open);
+            Assert.Equal(["customers", "partners", "sales"], faults.Select(fault => fault.Split(':')[0]));
+        }
+    }
+
     [Theory]
     [InlineData(DataModel.Standard)]
     [InlineData(DataModel.Enhanced)]

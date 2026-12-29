@@ -1,6 +1,8 @@
 using System.Net;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using Npgsql;
+using Portaqor.Admin;
 using Portaqor.TestKit;
 
 namespace Portaqor.IntegrationTests.Admin;
@@ -442,6 +444,45 @@ public sealed partial class StaffListTests(PostgresFixture postgres)
             // The backends of the product report when they are idle. A second is the longest that PostgreSQL waits.
             await Task.Delay(1500, TestContext.Current.CancellationToken);
             return await site.Source.ScalarAsync<long>("SELECT heap_blks_read + heap_blks_hit + idx_blks_read + idx_blks_hit FROM pg_statio_all_tables WHERE schemaname = 'portaqor' AND relname = $1", table);
+        }
+    }
+
+    [Fact]
+    public async Task History_searches_find_a_rare_operation_or_incoming_reference_without_reading_all_the_newer_rows()
+    {
+        await using var site = await StaffSite.StartAsync(postgres);
+        await site.Source.ExecuteAsync("""
+            INSERT INTO portaqor.request_problem (id, at, environment, site, operation, originator_kind, code, status, duration_ms, reference)
+            SELECT ('01900000-0000-7000-8000-' || lpad(n::text, 12, '0'))::uuid, now(), 'main', 'customers',
+                   CASE WHEN n = 1 THEN 'operation case.archive' ELSE 'job import' END, 'visitor', 'denied', 403, 1,
+                   CASE WHEN n = 1 THEN 'RARE-0001' ELSE 'MANY-0001' END
+              FROM generate_series(1, 100000) n;
+            INSERT INTO portaqor.incoming_event (key_hash, environment, site, caller, event, event_id, job_id, reference)
+            SELECT uuid_send(id), environment, site, 'erp', 'order.updated', id::text, id, reference FROM portaqor.request_problem;
+            ANALYZE portaqor.request_problem;
+            ANALYZE portaqor.incoming_event
+            """);
+        var browser = await site.SignInAsync(StaffSite.Vik);
+        var operation = new[] { "case.archive", "operation case.archive", "job case.archive", "staff case.archive" };
+        var problems = await MeasureAsync("/admin/problems?operation=case.archive", AdminQueries.Lists(new ListFilter { Work = operation })[1], 13, 6, operation);
+        var incoming = await MeasureAsync("/admin/incoming?reference=RARE-0001", AdminQueries.IncomingSql, 8, 8, "RARE-0001");
+        var result = $"Pages read for one operation: {problems}, for one incoming event: {incoming}.";
+        TestContext.Current.TestOutputHelper?.WriteLine(result);
+        Assert.True(problems < 300 && incoming < 300, result);
+
+        async Task<long> MeasureAsync(string url, string statement, int parameters, int index, object value)
+        {
+            var text = await TextAsync(browser, url);
+            Assert.Contains("RARE-0001", text, StringComparison.Ordinal);
+            Assert.DoesNotContain("MANY-0001", text, StringComparison.Ordinal);
+
+            // Include the index pages. EXPLAIN counts this request alone without waiting for the server to publish statistics.
+            var values = Enumerable.Repeat<object>(DBNull.Value, parameters).ToArray();
+            values[1] = AdminQueries.PageSize + 1L;
+            values[index - 1] = value;
+            var plan = await site.Source.ScalarAsync<string>("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + statement, values);
+            var root = JsonElement.Parse(plan!)[0].GetProperty("Plan");
+            return root.GetProperty("Shared Hit Blocks").GetInt64() + root.GetProperty("Shared Read Blocks").GetInt64();
         }
     }
 

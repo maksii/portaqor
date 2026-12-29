@@ -52,7 +52,7 @@ such a call, so its log says nothing. Give the command `check` the address that 
 dotnet ServiceDesk.dll check --public-url https://api.example.com
 ```
 
-For each site it reports these faults with `error:`, in both data models:
+The command reads up to four sites in parallel and lists the findings in site order. In both data models it marks these faults with `error:`
 
 | Site setting | Fault |
 | --- | --- |
