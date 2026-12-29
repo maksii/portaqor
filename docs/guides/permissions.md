@@ -310,13 +310,13 @@ For example, a membership permission with Contact access lists Member and Review
 allows Read and Write on orders. An older export still lists only Member on that child.
 Assume the order belongs to the contact's membership and no other permission grants access.
 
-| Contact's role | Default | `RequireChildPermissionRoles` set to `true` |
+| Web role | Default | Strict |
 | --- | --- | --- |
 | Member | Read and Write | Read and Write |
 | Reviewer only | Read and Write | Denied |
 | Neither | Denied | Denied |
 
-To keep the stricter behavior of 1.1.1, set `RequireChildPermissionRoles` to `true` on that site.
+For the strict behavior of 1.1.1, set `RequireChildPermissionRoles` to `true` on that site.
 In addition to a root role, the contact needs a matching role at **each** child that lists roles.
 Different roles can satisfy different levels. A child with an empty list adds no requirement.
 The setting affects Portaqor only. It applies wherever the site uses the baseline, including operations,
