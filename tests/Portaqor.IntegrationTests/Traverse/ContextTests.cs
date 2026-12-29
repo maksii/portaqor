@@ -362,6 +362,23 @@ public sealed class ContextTests(PostgresFixture postgres)
     }
 
     [Fact]
+    public async Task A_job_can_name_the_type_of_its_progress_data()
+    {
+        await using var lab = await JobLab.CreateAsync(postgres, p => p.Job<Note, None>("report").WithoutRecord("test").Allow(Rule.SignedIn()).Progress<Answer>().Attempts(1)
+            .Handle(async (context, _, token) =>
+            {
+                await context.ReportAsync(new JobProgress(10), token);
+                await Assert.ThrowsAsync<InvalidOperationException>(() => context.ReportAsync(new JobProgress(20, Data: new Note("wrong")), token));
+                await context.ReportAsync(new JobProgress(30, Data: new Answer("done", 42)), token);
+                return None.Value;
+            }));
+        var instance = await lab.StartAsync();
+        var job = await instance.StartJobAsync("report", new Note(""), Ada);
+        await lab.WaitForAsync(job, "succeeded");
+        Assert.Equal("42", await lab.ScalarAsync<string>("SELECT progress->>'number' FROM portaqor.job WHERE id = $1", job));
+    }
+
+    [Fact]
     public async Task Progress_is_stored_at_most_once_a_second_and_the_last_value_always()
     {
         var took = TimeSpan.Zero;

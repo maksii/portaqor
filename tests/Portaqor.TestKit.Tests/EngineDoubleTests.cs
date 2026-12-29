@@ -21,6 +21,42 @@ public sealed class EngineDoubleTests
         }, options);
 
     [Fact]
+    public async Task Progress_keeps_the_data_that_was_reported()
+    {
+        await using var engine = new EngineDouble(p => p.Job<None, None>("report").WithoutRecord("test").Allow(Rule.SignedIn())
+            .Handle(async (context, _, token) =>
+            {
+                var ids = new[] { 1 };
+                await context.ReportAsync(new JobProgress(30, new string('a', 499) + "📄", ids), token);
+                ids[0] = 2;
+                return None.Value;
+            }));
+        var job = engine.StartJob("report");
+        Assert.Equal(JobState.Succeeded, await job.RunAsync(Cancel));
+        var report = Assert.Single(job.Progress);
+        Assert.Equal(new string('a', 499), report.Step);
+        Assert.IsType<int[]>(report.Data)[0] = 3;
+        Assert.Equal([1], Assert.IsType<int[]>(Assert.Single(job.Progress).Data));
+    }
+
+    [Fact]
+    public async Task Progress_has_the_same_type_and_limits_as_in_a_worker()
+    {
+        await using var engine = new EngineDouble(p => p.Job<None, None>("report").WithoutRecord("test").Allow(Rule.SignedIn()).Progress<Copied>()
+            .Handle(async (context, _, token) =>
+            {
+                await Assert.ThrowsAsync<InvalidOperationException>(() => context.ReportAsync(new JobProgress(20, Data: "wrong"), token));
+                await Assert.ThrowsAsync<InvalidOperationException>(() => context.ReportAsync(new JobProgress(20, Data: new Copied(new string('x', 5000))), token));
+                await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => context.ReportAsync(new JobProgress(101), token));
+                await context.ReportAsync(new JobProgress(30, Data: new Copied("done")), token);
+                return None.Value;
+            }));
+        var job = engine.StartJob("report");
+        Assert.Equal(JobState.Succeeded, await job.RunAsync(Cancel));
+        Assert.Equal(new Copied("done"), Assert.Single(job.Progress).Data);
+    }
+
+    [Fact]
     public async Task A_step_result_that_is_no_JSON_fails()
     {
         await using var engine = Copying(async (context, cancel) =>

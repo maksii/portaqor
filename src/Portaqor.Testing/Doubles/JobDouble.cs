@@ -27,7 +27,7 @@ public sealed class JobDouble
     private readonly List<StoredInput> _inputs = [];
     private readonly Dictionary<string, (byte[] Json, DateTimeOffset At)> _steps = new(StringComparer.Ordinal);
     private readonly HashSet<string> _loseAfter = new(StringComparer.Ordinal);
-    private readonly List<JobProgress> _progress = [];
+    private readonly List<StoredProgress> _progress = [];
     private MemoryRun? _run;
     private Wait? _wait;
     private bool _cancelRequested;
@@ -92,12 +92,16 @@ public sealed class JobDouble
     /// <summary>The items that the handler has reported with <c>PartlySucceeded</c>.</summary>
     public IReadOnlyList<ItemFailure> ItemFailures { get; private set; } = [];
 
-    /// <summary>What the handler has reported, the latest last.</summary>
+    /// <summary>
+    /// What the handler has reported, the latest last. Each read gets a fresh copy. Data that can only be written is a <see cref="JsonElement"/>.
+    /// </summary>
     public IReadOnlyList<JobProgress> Progress
     {
         get
         {
-            lock (_lock) return [.. _progress];
+            StoredProgress[] reports;
+            lock (_lock) reports = [.. _progress];
+            return Array.ConvertAll(reports, report => report.Read());
         }
     }
 
@@ -372,9 +376,26 @@ public sealed class JobDouble
 
     internal void Report(JobProgress progress)
     {
-        // It is stored as JSON.
-        JsonSerializer.SerializeToUtf8Bytes(progress, PortaqorJson.Plain);
-        lock (_lock) _progress.Add(progress);
+        var data = ProgressReports.WriteData(progress, _definition.Progress);
+        var type = _definition.Progress?.Type ?? progress.Data?.GetType();
+        lock (_lock) _progress.Add(new StoredProgress(progress.Percent, ProgressReports.Step(progress.Step), type, data));
+    }
+
+    private sealed record StoredProgress(int Percent, string? Step, Type? Type, byte[]? Data)
+    {
+        public JobProgress Read()
+        {
+            if (Data is null) return new JobProgress(Percent, Step);
+            try
+            {
+                return new JobProgress(Percent, Step, JsonSerializer.Deserialize(Data, Type!, PortaqorJson.Plain));
+            }
+            catch (Exception exception) when (exception is JsonException or NotSupportedException or InvalidOperationException)
+            {
+                // A progress report is an output. The host need not supply a reader for it.
+                return new JobProgress(Percent, Step, JsonSerializer.Deserialize<JsonElement>(Data));
+            }
+        }
     }
 
     internal void ReleaseFile() => HasFile = false;

@@ -18,6 +18,9 @@ internal sealed partial class TypeScriptTypes
     private static readonly HashSet<string> Taken = new(StringComparer.Ordinal)
     {
         "Contract", "Blob", "any", "bigint", "boolean", "never", "null", "number", "object", "string", "symbol", "undefined", "unknown", "void",
+        "await", "break", "case", "catch", "class", "const", "continue", "debugger", "default", "delete", "do", "else", "enum", "export", "extends",
+        "false", "finally", "for", "function", "if", "implements", "import", "in", "instanceof", "interface", "let", "new", "package", "private",
+        "protected", "public", "return", "static", "super", "switch", "this", "throw", "true", "try", "typeof", "var", "while", "with", "yield",
     };
 
     private static readonly HashSet<Type> Texts =

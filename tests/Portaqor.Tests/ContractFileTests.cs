@@ -116,6 +116,15 @@ namespace Portaqor.Tests
         }
 
         [Fact]
+        public void A_page_cannot_start_a_private_job_and_never_sees_its_input_declaration()
+        {
+            var text = Write(p => p.Job<OrderRead, None>("order.clean").WithoutRecord("test").Allow(Rule.SignedIn()).Handle((_, _, _) => throw new NotSupportedException()));
+
+            Assert.Contains("'order.clean': { input: never;", text, StringComparison.Ordinal);
+            Assert.DoesNotContain("OrderRead", text, StringComparison.Ordinal);
+        }
+
+        [Fact]
         public void What_is_switched_off_is_not_in_the_file()
         {
             static void Register(PortaqorBuilder p)

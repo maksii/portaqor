@@ -22,7 +22,6 @@ This `Program.cs` uses separate managed identities for pages and jobs. Configure
 The [installation guide](guides/installation.md) covers the rest of the deployment.
 
 ```csharp
-using Azure.Core;
 using Azure.Identity;
 using Portaqor;
 
@@ -33,12 +32,7 @@ var jobs = new ManagedIdentityCredential(ManagedIdentityId.FromUserAssignedClien
 
 builder.AddPortaqor(p =>
 {
-    p.DataverseToken(async (request, cancel) =>
-    {
-        var identity = request.Purpose is DataversePurpose.Jobs ? jobs : pages;
-        var token = await identity.GetTokenAsync(new TokenRequestContext([request.Scope]), cancel);
-        return new DataverseToken(token.Token, token.ExpiresOn);
-    });
+    p.DataverseToken(pages, jobs);
     p.Add<CaseModule>();
 });
 
@@ -50,7 +44,7 @@ return await app.RunPortaqorAsync(args);
 | Call | Meaning |
 | --- | --- |
 | `AddPortaqor` | Call once. Register handlers here or in modules |
-| `DataverseToken` | Required once. Supplies a token for each environment and purpose. Portaqor caches it until shortly before expiry. `request.Scope` is the scope of the environment for any `TokenCredential` of the package `Azure.Identity` |
+| `DataverseToken` | Required once. Pass one Azure `TokenCredential` for both purposes or separate credentials for pages and jobs. Portaqor requests the scope of each environment and caches each token until shortly before expiry. A custom token provider can use `request.Scope` |
 | `Add<TModule>()` | Calls `Register` on an `IPortaqorModule` with a parameterless constructor |
 | `Services` | The services of the host, for your own classes |
 | `StartCheck<T>()` | Runs your own [check at the start](#check-your-own-settings) and in the command `check` |
@@ -251,9 +245,9 @@ p.Operation<CloseLines, None>("order.close-lines")
 public sealed record CloseLines(Guid OrderId, Guid[] LineIds);
 ```
 
-The answer then has `"reason": "lines_closed"` and `"details": { "lineIds": [ … ] }` beside its `code`. `PermanentJobException` has both too, and
+A 4xx answer then has `"reason": "lines_closed"` and `"details": { "lineIds": [ … ] }` beside its `code`. `PermanentJobException` has both too, and
 the [job state](#job-states) shows them. A reason has up to 100 letters, digits, `_`, `-` and dots. Details above 4 KB of JSON are
-replaced by `"detailsOmitted": true`. Everybody who may see the job sees them.
+replaced by `"detailsOmitted": true`. Everybody who may see the job sees them. HTTP 5xx responses omit both fields.
 
 ```csharp
 p.Operation<ShipOrder, None>("order.ship")
@@ -1665,8 +1659,9 @@ public sealed record OrderNumber(string Smp_Number);
 - For a service that starts work on GET, [mark the request](#changes-by-get). It is then sent once.
 - A custom sign-in handler must preserve the method and idempotency key, even for streams.
   On a retry, keep the same resource and body.
-  Portaqor checks the path of keyed writes and whether it can send the body again. Your handler must keep
-  the data and the meaning of any query parameters the same.
+  Portaqor checks the path of keyed writes and whether it can send the body again. It refuses to send a read
+  to a path marked with `Changes`. Keep the data and the meaning of any query parameters the same.
+  A POST question registered with a query must keep that exact query.
 - A service that stays unreachable gives `unavailable`, and a job tries again later.
 - Each call writes one line to the log with the service, method, status and time, for all its attempts together. The address is not
   in it, because a path can hold names, IDs and keys as well as a query can.
@@ -1691,14 +1686,16 @@ public sealed record ShipmentRequest(Guid OrderId);
 
 | Status | A job | An operation |
 | --- | --- | --- |
-| 408, 425, 429, 502, 503, 504 | Waits and runs again, as long as the service asks with `Retry-After`. It does not count as an attempt | `unavailable` |
-| 401, 500 and the other 5xx | Counts as an attempt and runs again, so a replaced credential works without a restart of the job | `failed` |
-| 400, 403, 404, 409, 422 and the other 4xx, and 501 | `failed` at once, because the same request gets the same answer | `failed` |
+| 408, 429, 502, 503, 504 | Waits and runs again, as long as the service asks with `Retry-After`. It does not count as an attempt | `unavailable` |
+| 500 and 505 or higher | Counts as an attempt and runs again until the job runs out of attempts | `failed` |
+| 400, 401, 403, 404, 409, 413, 422, 425 and the other 4xx, and 501 | `failed` at once, because the same request gets the same answer | `failed` |
 | 3xx | `failed` at once. Portaqor never follows a redirect, so correct the address in the settings or in code | `failed` |
 
 - The only text is `Ship order: the service answered 400.` The body, the address and the headers of the answer are never
   stored, logged or shown, because a service can repeat your data or credentials in them. Read the body before the
   call when the page needs something from it. Put no personal data into the name of the action.
+- On a 401 the built-in token provider first requests a fresh token and tries once more if the body can be sent again.
+  A 401 that reaches `EnsureAccepted` ends the job.
 - When a 409 or a 404 means that the work is already done, look at `StatusCode` before you call it.
 - The refused answer is disposed, so its place is free for the next call.
 
@@ -1964,8 +1961,8 @@ and `Portaqor:Services:erp:Key`. The browser calls your operation and never need
 | `MaxParallel` | 16 | Simultaneous calls |
 | `MaxResponseMb` | 10 | Largest answer |
 | `SignIn` | Required for `FromSettings` | `ManagedIdentity`, `ClientCredentials`, `ApiKey` or `None`. An unknown value stops the start, and so does a missing setting of the chosen type |
-| `KeyHeader` | From `FromSettings("x-api-key")` | Name of the header for `SignIn` `ApiKey` |
-| `Key` | Secret | For `ApiKey` |
+| `KeyHeader` | From `FromSettings("x-api-key")` | Request header for `SignIn` `ApiKey`. `Host`, `Idempotency-Key` and content headers cannot carry a key |
+| `Key` | Secret | Nonblank printable ASCII header value for `ApiKey` |
 | `ClientId`, `TokenUrl`, `Scope` | | For `ClientCredentials`. `ManagedIdentity` needs `Scope`, and `ClientId` for a user-assigned identity |
 | `ClientSecret`, or `Certificate:File` and `Certificate:KeyFile` | Secret | For `ClientCredentials`, exactly one of them |
 
@@ -2163,8 +2160,9 @@ always give the same file, so keep it with the page and let a build [compare it]
 - The types are those of the JSON. An input has `?` where a page may leave a field out, and `null` where the type allows it. Enums are their
   names, and IDs, dates and times are `string`. A type that pages send and receive in different forms has two names, such as `Line` and `LineInput`.
 - Operations that return a file have the result `Blob`. The operations of [`Files`](#files) are in the file too.
-- A job without `StartableByPages` has the input `never`: a page can follow it, but not start it. Progress data is `unknown`, because no
-  registration names its type.
+- A job without `StartableByPages` has the input `never`. Pages can follow it. The contract omits types used only to start these jobs.
+- Add `.Progress<ImportProgress>()` to a job to type the optional `data` in its progress reports. Pass an `ImportProgress` as
+  `JobProgress.Data` or leave the data out. The worker checks the type before storing the report. Without a declaration, `data` stays `unknown`.
 - A type with a JSON converter of your own is `unknown`. Rules of data annotations, such as a length, are not in the types.
 - What [`Disabled`](guides/operations.md#switch-an-operation-or-job-off) switches off is left out. Registrations of all sites are in one file, also
   those with `OnSites`.
@@ -2332,7 +2330,7 @@ Errors have the [problem format](https://www.rfc-editor.org/rfc/rfc9457.html), w
 | 500 | `failed` | Something went wrong in the handler |
 | 503 | `unavailable` | A dependency is unavailable or Dataverse is overloaded. When `Retry-After` is present, wait and resend the same request |
 
-Pages receive validation messages you expose with `InvalidField` or `InvalidFields`, and the `reason` and `details` that a handler names, also from a [job](#job-states). Other exception messages and Dataverse
+Pages receive validation messages you expose with `InvalidField` or `InvalidFields`, and the `reason` and `details` that a handler names for 4xx responses and [job state](#job-states). Other exception messages and Dataverse
 details stay out of the response. Staff can [trace the reference](guides/operations.md#logs-and-the-reference-number).
 
 An instance with no memory for another connection answers it with `503` and `Retry-After`, without CORS headers, and

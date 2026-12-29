@@ -29,6 +29,12 @@ internal static partial class SettingsLoader
         var secrets = findings.Secrets;
         var reader = new SettingsReader(configuration, "Portaqor", findings);
         var environments = Environments(reader);
+        foreach (var entry in reader.Items("Disabled"))
+        {
+            if (entry.Value is null) problems.Add($"{entry.Path} must be a nonempty registration name.");
+            else entry.Finish();
+        }
+
         var settings = new PortaqorSettings
         {
             Environments = environments,

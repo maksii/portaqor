@@ -47,8 +47,9 @@ internal sealed class ContractCommand(Registrations registrations) : IPortaqorCo
         var states = Sorted(registrations.States);
         foreach (var call in operations.Concat<CallDefinition>(jobs))
         {
-            types.Add(call.Input.Type, isInput: true);
+            if (call is not JobDefinition { StartableByPages: false }) types.Add(call.Input.Type, isInput: true);
             types.Add(call.Result.Type, isInput: false);
+            if (call is JobDefinition { Progress: { } progress }) types.Add(progress.Type, isInput: false);
         }
 
         foreach (var input in jobs.SelectMany(job => job.Inputs.Values)) types.Add(input.Input.Type, isInput: true);
@@ -73,7 +74,8 @@ internal sealed class ContractCommand(Registrations registrations) : IPortaqorCo
         string Job(JobDefinition job)
         {
             var inputs = job.Inputs.Values.OrderBy(input => input.Name, StringComparer.Ordinal).Select(input => $"{TypeScriptTypes.Quote(input.Name)}: {types.Text(input.Input.Type, true)}").ToList();
-            return $"{{ input: {(job.StartableByPages ? types.Text(job.Input.Type, true) : "never")}; result: {types.Text(job.Result.Type, false)}; progress: unknown; "
+            var progress = job.Progress is null ? "unknown" : types.Text(job.Progress.Type, false);
+            return $"{{ input: {(job.StartableByPages ? types.Text(job.Input.Type, true) : "never")}; result: {types.Text(job.Result.Type, false)}; progress: {progress}; "
                 + $"inputs: {(inputs.Count == 0 ? "{}" : $"{{ {string.Join("; ", inputs)} }}")} }}";
         }
 

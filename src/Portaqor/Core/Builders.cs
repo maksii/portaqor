@@ -471,6 +471,16 @@ public sealed class JobBuilder<TContext, TInput, TResult> : CallBuilder<JobBuild
         return this;
     }
 
+    /// <summary>
+    /// Declares the type of <see cref="JobProgress.Data"/> for the TypeScript contract. A report can still omit data.
+    /// The worker checks every supplied value and writes only the declared shape.
+    /// </summary>
+    public JobBuilder<TContext, TInput, TResult> Progress<TData>()
+    {
+        Draft.Once(nameof(Progress)).Progress = typeof(TData);
+        return this;
+    }
+
     /// <summary>Attempts before the job fails. Default 5.</summary>
     public JobBuilder<TContext, TInput, TResult> Attempts(int count)
     {

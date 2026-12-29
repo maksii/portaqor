@@ -113,6 +113,8 @@ internal sealed class CallDraft(PortaqorBuilder owner, DraftKind kind, string na
 
     public bool StartableByPages { get; set; }
 
+    public Type? Progress { get; set; }
+
     public Rule? Watch { get; private set; }
 
     public Rule? Cancel { get; private set; }
