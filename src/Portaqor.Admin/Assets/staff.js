@@ -234,6 +234,13 @@ window.addEventListener('pageshow', event => {
 // returns a document, so there is no HTML string to interpret or script to run.
 const dashboard = document.getElementById('dashboard');
 if (dashboard) {
+  // Only the two filters validated by the server belong on the next request.
+  const filters = new URLSearchParams();
+  for (const name of ['environment', 'site']) {
+    const value = dashboard.dataset[name];
+    if (value) filters.set(name, value);
+  }
+  const overview = filters.size ? '/admin?' + filters : '/admin';
   const update = document.getElementById('update-state');
   const pause = document.getElementById('pause-updates');
   const refresh = document.getElementById('refresh');
@@ -269,7 +276,7 @@ if (dashboard) {
     // Refresh now may replace an already open breakdown, but leave one opened during the wait alone.
     const replaceOpen = manual && !!dashboard.querySelector('details[open]');
     const request = pending = new XMLHttpRequest();
-    request.open('GET', '/admin' + location.search);
+    request.open('GET', overview);
     request.setRequestHeader('X-Portaqor-Staff', '1');
     request.responseType = 'document';
     request.timeout = 20_000;
@@ -294,13 +301,13 @@ if (dashboard) {
         dashboard.replaceChildren();
         account.remove();
         const signIn = document.getElementById('sign-in-again');
-        signIn.href = '/admin' + location.search;
+        signIn.href = overview;
         signIn.hidden = false;
         if (moveFocus) signIn.focus();
         return;
       }
       const next = request.response?.getElementById('dashboard');
-      if (request.status !== 200 || !next || request.responseURL !== location.origin + '/admin' + location.search) {
+      if (request.status !== 200 || !next || request.responseURL !== location.origin + overview) {
         state('Stale', 'bad');
         return;
       }

@@ -151,8 +151,29 @@ public sealed class PathWriteTests
         ("below", false, true, false), ("below-if", false, true, true), ("both", true, true, false), ("both-if", true, true, true), ("flat", true, false, true),
     ];
 
+    // Cycle through every earlier row and no parent. The first model has just roots, the next one is a chain.
+    private static Guid? LinkAt(List<Guid> candidates, int turn)
+    {
+        var offset = turn % (candidates.Count + 1);
+        return offset == 0 ? null : candidates[^offset];
+    }
+
+    private static int Depth(AccessWorld world, List<Guid> rows, string table, string column)
+    {
+        var id = rows[^1];
+        var depth = 1;
+        while (world.Dataverse.Find(table, id)!.LookupId(column) is { } parent)
+        {
+            Assert.True(depth < rows.Count, "A generated hierarchy contains a cycle.");
+            id = parent;
+            depth++;
+        }
+
+        return depth;
+    }
+
     /// <summary>
-    /// Random trees, paths and writes. An update is accepted exactly when the row is reached before it and, by its new values, after it: it belongs to the
+    /// Different trees with random paths and writes. An update is accepted exactly when the row is reached before it and, by its new values, after it: it belongs to the
     /// last level itself, or its parent is reached and is not the row or below it. A new row the same way. What is reached is computed here from the stored
     /// rows, without anything of the product.
     /// </summary>
@@ -195,11 +216,12 @@ public sealed class PathWriteTests
             return found;
         }
 
+        HashSet<int> accountDepths = [], folderDepths = [];
         var (accepted, refused, models) = (0, 0, 0);
         for (; models < 60; models++)
         {
             var accounts = new List<Guid>();
-            for (var i = 0; i < 6; i++) accounts.Add(d.Add("account", new { name = $"a{i}", parentaccountid = i == 0 || random.Next(3) == 0 ? (Guid?)null : Pick(accounts) }));
+            for (var i = 0; i < 6; i++) accounts.Add(d.Add("account", new { name = $"a{i}", parentaccountid = LinkAt(accounts, models) }));
             var own = Pick(accounts);
             var ada = world.Contact(own);
             var folders = new List<Guid>();
@@ -208,12 +230,14 @@ public sealed class PathWriteTests
                 folders.Add(d.Add("smp_folder", new
                 {
                     smp_name = $"f{i}",
-                    smp_parentid = i == 0 || random.Next(2) == 0 ? (Guid?)null : Pick(folders),
-                    smp_accountid = Maybe(accounts),
+                    smp_parentid = LinkAt(folders, models),
+                    smp_accountid = LinkAt(accounts, models + i),
                     smp_priority = random.Next(3) == 0 ? 2 : 1,
                 }));
             }
 
+            accountDepths.Add(Depth(world, accounts, "account", "parentaccountid"));
+            folderDepths.Add(Depth(world, folders, "smp_folder", "smp_parentid"));
             var shape = Pick(Shapes);
             var tree = random.Next(4) == 0;
             var (table, up, name) = tree ? ("account", "parentaccountid", "accounts") : ("smp_folder", "smp_parentid", shape.Name);
@@ -288,6 +312,11 @@ public sealed class PathWriteTests
             foreach (var account in Enumerable.Reverse(accounts)) d.Delete("account", account);
         }
 
+        // Exercise both roots and paths through every row of each hierarchy.
+        Assert.Contains(1, accountDepths);
+        Assert.Contains(6, accountDepths);
+        Assert.Contains(1, folderDepths);
+        Assert.Contains(8, folderDepths);
         Assert.True(accepted > 100 && refused > 100, $"{models} models: {accepted} accepted, {refused} refused");
     }
 }
