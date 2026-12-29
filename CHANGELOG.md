@@ -118,7 +118,6 @@
 - A tab in the background still counts in [presence](docs/guides/presence.md#keep-the-count-current). Before, it was gone after 30 seconds
   although its form was open.
 - Logs and the staff page show which fields a call refused and why, with `[entered value]` in place of what somebody typed.
-- The browser client stays under 15 KiB gzipped with all new functions. Its files name the MIT License and link to it instead of repeating the text.
 - The package descriptions on NuGet.org no longer start with HTML.
 - The personal data guide now says that Portaqor stores the results of operations that write, for 24 hours by default,
   and that erasing a contact does not remove a name from the results of other people. `check` lists these operations.

@@ -2,7 +2,7 @@
 
 Use the [Portaqor browser client](https://www.npmjs.com/package/portaqor) on Microsoft Power Pages
 to call backend operations, follow jobs, transfer files and receive live updates. The client keeps the
-portal token in memory and renews it when needed. The core has no runtime dependencies and is under 15 KiB gzipped.
+portal token in memory and renews it when needed. The core has no runtime dependencies.
 
 The .NET host uses [Portaqor](https://www.nuget.org/packages/Portaqor) and optionally
 [Portaqor.Admin](https://www.nuget.org/packages/Portaqor.Admin). See the [setup guide](../../docs/guides/installation.md#6-your-host).
@@ -773,7 +773,7 @@ Call `client.close()` at the end, so that the program can stop.
 
 ```bash
 npm ci
-npm run build           # type check, modules, classic scripts, declarations, gzip limits of 15 KiB (core) and 3 KiB (helper)
+npm run build           # type check, modules, classic scripts, declarations. Prints the sizes and a notice above the aim of 15 KiB (core) and 3 KiB (helper) after gzip
 npm test                # Node, with a small fake server
 npm run test:browser    # Chromium, Firefox and WebKit in Docker, runs the examples of this file
 npm run pack:check      # content of the package, and use from TypeScript

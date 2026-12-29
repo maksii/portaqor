@@ -24,6 +24,12 @@ try {
   for (const name of ['LICENSE', 'README.md', ...declarations, ...files.flatMap(file => [`dist/${file}`, `dist/${file}.map`])]) {
     assert.ok(names.includes(name), `${name} is missing in the package.`);
   }
+  // Whoever copies one file must get the whole licence with it.
+  const licence = (await readFile(join(root, 'LICENSE'), 'utf8')).trim().replaceAll(/\s+/g, ' ');
+  for (const file of files) {
+    const text = (await readFile(join(root, 'dist', file), 'utf8')).replaceAll(/\s+/g, ' ');
+    assert.ok(text.startsWith(`/*! portaqor ${version} ${licence} */`), `${file} does not start with the full licence.`);
+  }
   assert.deepEqual(names.filter(name => !/^(LICENSE|README\.md|package\.json|dist\/.*)$/.test(name)), []);
 
   await writeFile(join(folder, 'package.json'), '{ "private": true, "type": "module" }');
