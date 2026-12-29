@@ -283,9 +283,9 @@ test('the page controls automatic conversation reads without losing manual updat
   await chat.read();
   assert.equal(updates, 1);
   assert.deepEqual(reads, ['read']);
-  assert.throws(() => view.conversation('all', undefined, { pollInterval: 10 }));
+  assert.throws(() => view.conversation('all', undefined, { pollInterval: 0.01 }));
   assert.throws(() => view.conversation('all', undefined, { pollInterval: NaN }));
-  const slow = view.conversation('all', () => {}, { pollInterval: 30000 });
+  const slow = view.conversation('all', () => {}, { pollInterval: 30 });
   await until(() => reads.length === 2);
   await wait(100);
   assert.equal(reads.length, 2);
@@ -353,7 +353,7 @@ test('one active summary stops while hidden and clears on refusal', async () => 
   show('visible');
   await until(() => errors.length > 0);
   assert.equal(badges.all, 0);
-  assert.throws(() => view.unread(undefined, { pollInterval: 10 }));
+  assert.throws(() => view.unread(undefined, { pollInterval: 0.01 }));
   assert.throws(() => connect().mount({ scopes: [scope, { ...scope, key: 'other' }] }, {}).unread());
   view.close();
 });
@@ -373,5 +373,28 @@ test('invalid counts and malformed private groups cannot replace a known summary
   badges.close();
   assert.equal(badges.all, 0);
   await assert.rejects(badges.read());
+  view.close();
+});
+
+test('live polling, a conversation and its unread summary all schedule pollInterval in seconds', async t => {
+  const timers = t.mock.method(globalThis, 'setTimeout');
+  fake.onConversation = ({ path }) => path.endsWith('/unread')
+    ? { json: { all: 0, private: [] } }
+    : { json: { me, id, viewers: [me], private: [], entries: [], unread: 0 } };
+  const view = connect({ liveTransport: 'poll', pollInterval: 5 }).mount({ scopes: [scope] }, {});
+  const intervals = () => timers.mock.calls.filter(call => call.arguments[1] === 5000).length;
+  await until(() => intervals() >= 1);
+  const live = intervals();
+  view.conversation('all', () => {}, { pollInterval: 5 });
+  await until(() => intervals() > live);
+  const chat = intervals();
+  view.unread(() => {}, { pollInterval: 5 });
+  await until(() => intervals() > chat);
+  view.unread(() => {}, { pollInterval: 1.5 });
+  await until(() => timers.mock.calls.some(call => call.arguments[1] === 1500));
+  for (const pollInterval of [-1, 0.9, 3601, 5000, Infinity, NaN]) {
+    assert.throws(() => view.conversation('all', undefined, { pollInterval }));
+    assert.throws(() => view.unread(undefined, { pollInterval }));
+  }
   view.close();
 });

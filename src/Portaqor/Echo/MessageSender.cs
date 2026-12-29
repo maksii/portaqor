@@ -67,7 +67,7 @@ internal abstract class MessageSender(CallState call, Registrations registration
     public Task<Guid> SendToContactAsync<TMessage>(string name, Guid contactId, TMessage message, CancellationToken cancellationToken) where TMessage : class =>
         SendAsync(Named(name), MessageRoute.Contact, null, default, null, contactId, message, cancellationToken);
 
-    public Task WithdrawAsync(Guid messageId, CancellationToken cancellationToken)
+    public Task WithdrawAsync(Guid messageId, CancellationToken cancellationToken = default)
     {
         ArgumentOutOfRangeException.ThrowIfEqual(messageId, Guid.Empty);
         if (Sender is null) throw new PortaqorException(ErrorCode.Denied, "Only an identified sender can withdraw messages.");
@@ -104,11 +104,8 @@ internal abstract class MessageSender(CallState call, Registrations registration
         return known;
     }
 
-    private async Task<Guid> SendAsync<TMessage>(
-        string? name, MessageRoute route, string? scope, ScopeKey key, LiveAudience? audience, Guid? contactId, TMessage message, CancellationToken cancellationToken)
-        where TMessage : class
+    private void CheckRoute(MessageRoute route, string? scope, LiveAudience? audience, Guid? contactId)
     {
-        ArgumentNullException.ThrowIfNull(message);
         if (route is MessageRoute.Others or MessageRoute.Self
             && (call.Originator is not { Kind: OriginatorKind.Contact, ContactId: { } sender } || sender == Guid.Empty))
             throw new InvalidOperationException("Only a contact can restrict a scoped message by sender.");
@@ -117,6 +114,14 @@ internal abstract class MessageSender(CallState call, Registrations registration
         if (route == MessageRoute.Contact) ArgumentOutOfRangeException.ThrowIfEqual(contactId!.Value, Guid.Empty, nameof(contactId));
         if (route == MessageRoute.Audience) ArgumentNullException.ThrowIfNull(audience);
         if (route is MessageRoute.Scope or MessageRoute.Others or MessageRoute.Self) ArgumentNullException.ThrowIfNull(scope);
+    }
+
+    private async Task<Guid> SendAsync<TMessage>(
+        string? name, MessageRoute route, string? scope, ScopeKey key, LiveAudience? audience, Guid? contactId, TMessage message, CancellationToken cancellationToken)
+        where TMessage : class
+    {
+        ArgumentNullException.ThrowIfNull(message);
+        CheckRoute(route, scope, audience, contactId);
         call.Effects.ThrowIfReadOnly("message");
 
         var type = Find(name, typeof(TMessage));

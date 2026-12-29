@@ -128,14 +128,7 @@ internal sealed class TopicQuestions(IJobAccess jobs, IAccessControl access, Reg
             return results;
         }
 
-        var due = new List<int>(questions.Count);
-        for (var i = 0; i < questions.Count; i++)
-        {
-            var question = questions[i];
-            if (retained is null || !retained.TryGetValue(question, out var next)) due.Add(i);
-            else results[i] = new TopicAnswer(ScopeAnswer.Allowed, AddressOf(call.Site, question), PresenceOf(call.Site, question), RecheckAt: next);
-        }
-
+        var due = DueScopes(call.Site, questions, retained, results);
         foreach (var group in due.GroupBy(i => Age(questions[i].Scope!)))
         {
             var indexes = group.ToArray();
@@ -149,12 +142,25 @@ internal sealed class TopicQuestions(IJobAccess jobs, IAccessControl access, Reg
         }
 
         return results;
+    }
 
-        TimeSpan Age(ScopeDefinition scope)
+    private static List<int> DueScopes(SiteRuntime site, List<Question> questions, IReadOnlyDictionary<Question, long>? retained, TopicAnswer[] results)
+    {
+        var due = new List<int>(questions.Count);
+        for (var i = 0; i < questions.Count; i++)
         {
-            var age = scope.MaxDecisionAge is { } own && (scope.Shown is null || own < _maxAge) ? own : _maxAge;
-            return settings.Live.MaxDecisionAge is { } limit && limit < age ? limit : age;
+            var question = questions[i];
+            if (retained is null || !retained.TryGetValue(question, out var next)) due.Add(i);
+            else results[i] = new TopicAnswer(ScopeAnswer.Allowed, AddressOf(site, question), PresenceOf(site, question), RecheckAt: next);
         }
+
+        return due;
+    }
+
+    private TimeSpan Age(ScopeDefinition scope)
+    {
+        var age = scope.MaxDecisionAge is { } own && (scope.Shown is null || own < _maxAge) ? own : _maxAge;
+        return settings.Live.MaxDecisionAge is { } limit && limit < age ? limit : age;
     }
 
     private async Task<IEnumerable<TopicAnswer>> AskContactAsync(CallState call, CancellationToken cancellationToken)

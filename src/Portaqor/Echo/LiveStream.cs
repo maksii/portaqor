@@ -22,6 +22,7 @@ internal sealed class LiveStream
     private readonly PipeWriter _output;
     private EventPosition? _safe;
     private int _unflushed;
+    private List<Frame>? _batch;
 
     private volatile bool _isWriting;
 
@@ -110,61 +111,79 @@ internal sealed class LiveStream
         // Ends the wait below. Handing the token to the wait itself would cost memory for every event.
         await using var gone = cancellationToken.UnsafeRegister(static stream => ((LiveStream)stream!).Close(), this);
         await LiveStreams.WaitForPublicationAsync(PresenceReady, cancellationToken);
-        if (cancellationToken.IsCancellationRequested || Volatile.Read(ref _isAborted) != 0) return;
+        if (Stopped(cancellationToken)) return;
         foreach (var frame in opening) Write(frame);
         if (!await FlushAsync()) return;
-        List<Frame>? batch = null;
         while (await _items.Reader.WaitToReadAsync(CancellationToken.None))
         {
             while (_items.Reader.TryRead(out var item))
             {
-                // Closing a channel still lets its reader drain the queue. An aborted replay must never advance the page past the gap.
-                if (cancellationToken.IsCancellationRequested || Volatile.Read(ref _isAborted) != 0) return;
-                if (item is CatchUp missed)
-                {
-                    // What was there before must not wait for the database.
-                    if (missed.Topics.Length + missed.Lists.Length > 0 && !await FlushAsync()) return;
-                    _safe = missed.Safe;
-                    await catchUp(this, missed);
-                }
-                else if (item is Frame { Check: { } check } first)
-                {
-                    // Unchecked changes can sit between messages in a single write. Keep their order, but never carry
-                    // an approval across a flush, replay or another wait. Each write still checks its own audience.
-                    batch ??= [];
-                    batch.Add(first);
-                    var bytes = _unflushed + first.Bytes.Length;
-                    while (bytes < FlushAt && batch.Count < MostWaiting && _items.Reader.TryPeek(out var next)
-                        && next is Frame frame && _items.Reader.TryRead(out _))
-                    {
-                        batch.Add(frame);
-                        bytes += frame.Bytes.Length;
-                    }
-
-                    try
-                    {
-                        var missing = await check.Store.CheckLiveAsync(batch).WaitAsync(cancellationToken);
-                        foreach (var ready in batch)
-                        {
-                            if (cancellationToken.IsCancellationRequested || Volatile.Read(ref _isAborted) != 0) return;
-                            if (ready.Check is not { } key || missing?.Contains(key) != true) Write(ready);
-                        }
-                    }
-                    catch (Exception exception) when (exception is OperationCanceledException or PortaqorException { Code: ErrorCode.Unavailable })
-                    {
-                        TryAbort();
-                        return;
-                    }
-
-                    batch.Clear();
-                }
-                else Write((Frame)item);
-
-                if (_unflushed >= FlushAt && !await FlushAsync()) return;
+                if (!await WriteNextAsync(item, catchUp, cancellationToken)) return;
             }
 
             if (!await FlushAsync()) return;
         }
+    }
+
+    // Closing a channel still lets its reader drain the queue. An aborted replay must never advance the page past the gap.
+    private bool Stopped(CancellationToken token) => token.IsCancellationRequested || Volatile.Read(ref _isAborted) != 0;
+
+    private ValueTask<bool> WriteNextAsync(StreamItem item, Func<LiveStream, CatchUp, Task> catchUp, CancellationToken token)
+    {
+        if (Stopped(token)) return ValueTask.FromResult(false);
+        if (item is CatchUp missed) return CatchUpAsync(missed, catchUp);
+        var frame = (Frame)item;
+        if (frame.Check is { } check) return WriteBatchAsync(frame, check, token);
+        Write(frame);
+        return FlushIfFullAsync();
+    }
+
+    private ValueTask<bool> FlushIfFullAsync() => _unflushed < FlushAt ? ValueTask.FromResult(true) : FlushAsync();
+
+    private async ValueTask<bool> CatchUpAsync(CatchUp missed, Func<LiveStream, CatchUp, Task> catchUp)
+    {
+        // What was there before must not wait for the database.
+        if (missed.Topics.Length + missed.Lists.Length > 0 && !await FlushAsync()) return false;
+        _safe = missed.Safe;
+        await catchUp(this, missed);
+        return await FlushIfFullAsync();
+    }
+
+    private async ValueTask<bool> WriteBatchAsync(Frame first, MessageCheck check, CancellationToken cancellationToken)
+    {
+        // Unchecked changes can sit between messages in a single write. Keep their order, but never carry
+        // an approval across a flush, replay or another wait. Each write still checks its own audience.
+        _batch ??= [];
+        var batch = _batch;
+        batch.Add(first);
+        var bytes = _unflushed + first.Bytes.Length;
+        while (bytes < FlushAt && batch.Count < MostWaiting && _items.Reader.TryPeek(out var next)
+            && next is Frame frame && _items.Reader.TryRead(out _))
+        {
+            batch.Add(frame);
+            bytes += frame.Bytes.Length;
+        }
+
+        try
+        {
+            var missing = await check.Store.CheckLiveAsync(batch).WaitAsync(cancellationToken);
+            foreach (var ready in batch)
+            {
+                if (Stopped(cancellationToken)) return false;
+                if (ready.Check is not { } key || missing?.Contains(key) != true) Write(ready);
+            }
+        }
+        catch (Exception exception) when (exception is OperationCanceledException or PortaqorException { Code: ErrorCode.Unavailable })
+        {
+            TryAbort();
+            return false;
+        }
+        finally
+        {
+            batch.Clear();
+        }
+
+        return await FlushIfFullAsync();
     }
 
     /// <summary>Only for the code that runs in <see cref="RunAsync"/>.</summary>

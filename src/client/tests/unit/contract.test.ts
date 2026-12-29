@@ -115,7 +115,7 @@ export async function typed(client: Client<Contract>, empty: Client<Empty>, job:
   client.mount({ scopes: [{ name: 'region', key: '1' }] }, {}).unread();
   // @ts-expect-error A summary belongs to one key.
   client.mount({ scopes: [{ name: 'order', key: 'a' }, { name: 'order', key: 'b' }] }, {}).unread();
-  const chat = view.conversation('all', current => current.entries[0]?.data.text.trim(), { pollInterval: 30000 });
+  const chat = view.conversation('all', current => current.entries[0]?.data.text.trim(), { pollInterval: 30 });
   // @ts-expect-error History is set by the host, never by the page.
   view.conversation('all', undefined, { history: 'retained' });
   await chat.send({ text: 'ready' });

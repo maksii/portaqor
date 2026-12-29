@@ -420,8 +420,8 @@ await chat.send({ text: 'Can we review the delivery date?' });
 
 - With a callback the client reads on opening and about every five seconds while the page is active.
   Each open callback uses about 12 requests per minute when active. Close handles you no longer display.
-  Choose the interval in milliseconds with `view.conversation('all', showChat, { pollInterval: 15000 })`.
-  Use 1000 to 3600000, or 0 to refresh only on demand. Without a callback the handle is always manual.
+  Choose the interval in seconds with `view.conversation('all', showChat, { pollInterval: 15 })`.
+  Use 1 to 3600, or 0 to refresh only on demand. Without a callback the handle is always manual.
   Use `await chat.read()` for an update. A read leaves the unread count alone.
   With marks enabled, once the person has seen the entries, call `await chat.markRead()`. Their other tabs see that mark on
   their next read. `unread` counts only retained messages from others.
@@ -461,7 +461,7 @@ the person can still send. Close each conversation handle when its panel closes.
 const badges = view.unread(counts => {
   roomBadge.textContent = String(counts.all);
   for (const { viewers, unread } of counts.private) showBadge(viewers, unread);
-}, { pollInterval: 5000 });
+}, { pollInterval: 5 });
 ```
 
 Pass a group's `viewers` to `view.conversation(viewers, showPrivate)` when the user opens that
