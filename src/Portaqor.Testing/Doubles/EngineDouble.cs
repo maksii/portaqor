@@ -457,9 +457,22 @@ public sealed partial class EngineDouble : IAsyncDisposable
             if (!ReferenceEquals(current, old)) return false;
             if (next is null) Remove(name, key, entry);
             else if (old is null) Store(name, key, entry, next, owner);
-            else _state[(name, key.Value, entry)] = old with { Json = next, Owner = owner, ExpiresAt = Now + StateOf(name).ExpiresAfter };
+            else _state[(name, key.Value, entry)] = old with
+            {
+                Json = next, Owner = owner, ExpiresAt = Now + StateOf(name).ExpiresAfter,
+                Visits = UpdatedVisits(name, key, old, owner),
+            };
             return true;
         }
+    }
+
+    private HashSet<Guid>? UpdatedVisits(string name, ScopeKey key, MemoryEntry old, string owner)
+    {
+        if (old.Visits is null || old.Owner == owner || !owner.StartsWith("contact:", StringComparison.Ordinal)) return old.Visits;
+        var contact = Guid.Parse(owner[8..]);
+        var viewer = ViewersOf(StateOf(name).Scope!.Name, key.Value).FirstOrDefault(viewer => viewer.Contact == contact)
+            ?? throw new PortaqorException(ErrorCode.Conflict, "A viewer is missing.");
+        return [.. old.Visits, viewer.Ref];
     }
 
     /// <summary>The names sort as those of the host: by a time that never goes back.</summary>

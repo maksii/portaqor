@@ -265,8 +265,10 @@ public sealed record ReviewNote(string Text);
   The author needs to be in the audience to see their own addressed entry. For a state read or update,
   the audience check uses the shorter of the handler's and the scope's decision ages. For server-only
   state the handler's age applies.
-- `UpdateAsync` preserves the audience and checks it before calling your function. `SetAsync` replaces
-  the value and audience. Omitting the audience makes the replacement visible to everyone allowed on the key.
+- `UpdateAsync` preserves the audience and checks it before calling your function. With `EndsWithPresence`,
+  every contact who updates the value must be present. The entry ends when any writer or recipient leaves.
+  A system update preserves those visits. `SetAsync` replaces the value, audience and visits.
+  Omitting the audience makes the replacement visible to everyone allowed on the key.
   Choose entry names in the handler and authorize every replacement, removal and clear.
 - With `durable: false`, a database failure can empty the state. Check [what backups retain](personal-data.md#shared-state-and-backups).
 - For handlers that need no subscription, register `p.ServerState<ReviewNote>("draft", TimeSpan.FromMinutes(5), durable: false)`.

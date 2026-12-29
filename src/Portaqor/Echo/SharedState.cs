@@ -83,6 +83,9 @@ internal sealed class SharedState(CallState call, Registrations registrations, C
         WITH s AS (
             UPDATE portaqor.shared_state
                SET value = $8, contact_id = $6, owner = $7, expires_at = clock_timestamp() + $9,
+                   -- An update can carry forward the earlier authors' data. Keep every visit that still protects it.
+                   viewers = CASE WHEN viewers IS NULL OR $6::uuid IS NULL OR contact_id = $6 THEN viewers
+                                  ELSE ARRAY(SELECT DISTINCT unnest(viewers || portaqor.state_viewers(environment, site, scope_key, $6, NULL))) END,
                    changed_at = CASE WHEN value IS DISTINCT FROM $8 OR owner IS DISTINCT FROM $7 THEN now() ELSE changed_at END
              WHERE environment = $1 AND site = $2 AND name = $3 AND ltrim(scope_key, '!') = $4 AND entry_key = $5 AND xmin::text = $11 AND expires_at > clock_timestamp()
                AND (viewers IS NULL OR portaqor.state_present(environment, site, scope_key, viewers))

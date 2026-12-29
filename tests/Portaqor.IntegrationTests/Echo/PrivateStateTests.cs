@@ -16,6 +16,7 @@ public sealed class PrivateStateTests(PostgresFixture postgres)
         p.State<Presence>("note", "order", TimeSpan.FromMinutes(5), durable: false);
         p.State<Presence>("stored", "order", TimeSpan.FromMinutes(5));
         p.State<Presence>("together", "order").EndsWithPresence();
+        p.State<Presence>("ephemeral-together", "order", durable: false).EndsWithPresence();
         p.ServerState<Presence>("internal", TimeSpan.FromMinutes(1), durable: false);
     }
 
@@ -260,6 +261,54 @@ public sealed class PrivateStateTests(PostgresFixture postgres)
         Assert.Equal(0L, await world.ScalarAsync("SELECT count(*) FROM portaqor.shared_state WHERE name = 'together'"));
 
         async Task<Guid> ReferenceAsync() => (await presence.ViewersAsync<Typing>("order", "a", new(), Token)).Items.Single(item => item.ContactId == ben).Ref;
+    }
+
+    [Theory]
+    [InlineData("together")]
+    [InlineData("ephemeral-together")]
+    public async Task Every_contact_updating_a_presence_entry_needs_a_visit_and_ends_the_entry_on_departure(string name)
+    {
+        await using var world = await EchoWorld.StartAsync(postgres, oneSite: true, register: Register);
+        var (ada, ben) = (Guid.NewGuid(), Guid.NewGuid());
+        await using var first = await world.OpenAsync(ada, Order);
+        await first.UntilAsync("ready");
+        var author = world.Call(ada).State;
+        var editor = world.Call(ben).State;
+        await author.SetAsync(name, "a", "one", new Presence("original"), Token);
+        var absent = await Assert.ThrowsAsync<PortaqorException>(() => editor.UpdateAsync<Presence>(name, "a", "one", _ => new("absent"), Token));
+        Assert.Equal(ErrorCode.Conflict, absent.Code);
+        Assert.Equal("original", Assert.Single(await author.GetAsync<Presence>(name, "a", Token)).Value.Status);
+
+        var second = await world.OpenAsync(ben, Order);
+        await second.UntilAsync("ready");
+        await editor.UpdateAsync<Presence>(name, "a", "one", _ => new("edited"), Token);
+        // Renewing again does not forget the editor, and a system update needs no visit.
+        await author.UpdateAsync<Presence>(name, "a", "one", _ => new("renewed"), Token);
+        await world.System().State.UpdateAsync<Presence>(name, "a", "one", _ => new("confirmed"), Token);
+        await second.DisposeAsync();
+        Assert.Equal("confirmed", Assert.Single(await author.GetAsync<Presence>(name, "a", Token)).Value.Status);
+        await Eventually.TrueAsync(async () => (await author.GetAsync<Presence>(name, "a", Token)).Count == 0, TimeSpan.FromSeconds(6));
+    }
+
+    [Fact]
+    public async Task Erasing_an_earlier_writer_removes_entries_tied_to_that_visit()
+    {
+        await using var world = await EchoWorld.StartAsync(postgres, oneSite: true, register: Register);
+        var (ada, ben) = (Guid.NewGuid(), Guid.NewGuid());
+        await using var first = await world.OpenAsync(ada, Order);
+        await using var second = await world.OpenAsync(ben, Order);
+        await Task.WhenAll(first.UntilAsync("ready"), second.UntilAsync("ready"));
+        foreach (var name in new[] { "together", "ephemeral-together" })
+        {
+            await world.Call(ada).State.SetAsync(name, "a", "one", new Presence("first"), Token);
+            await world.Call(ben).State.UpdateAsync<Presence>(name, "a", "one", _ => new("second"), Token);
+        }
+
+        await using var command = await Product.BuildAsync(postgres, Register, new() { Database = world.Database, Sites = world.First.Sites });
+        var (code, output) = await command.RunAsync("contact", "erase", $"{ada}");
+        Assert.True(code == 0, output);
+        Assert.Equal(0L, await world.ScalarAsync("SELECT count(*) FROM portaqor.shared_state"));
+        Assert.Equal(0L, await world.ScalarAsync("SELECT count(*) FROM portaqor.ephemeral_state"));
     }
 
     [Fact]
