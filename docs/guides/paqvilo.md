@@ -200,6 +200,11 @@ node tools.mjs restart
 JSON array of arguments and the header `X-Sample`; `token` and `cookie` exist only there. `reset` restores rows, roles,
 permissions, webhooks, limits and faults.
 
+Set `SAMPLE_ENVIRONMENT` to the generated `environment.json` when you use automatic ports or a subset of organizations.
+The tools check the description against the local model and rebuild simulator addresses from the port numbers.
+Keep that file unchanged. The commands use loopback addresses and do not follow redirects. For a backend on another
+host, set `SAMPLE_BACKEND_URL` explicitly when starting Mirage and when using the `call` command.
+
 After `restart`, or any new start of Mirage, restart your backend: its Dataverse token is from the old start, and calls
 answer 503 `unavailable`. After you remove the work folder or volume, write the keys again with
 `node tools.mjs keys ../Sample.Host/keys`.
