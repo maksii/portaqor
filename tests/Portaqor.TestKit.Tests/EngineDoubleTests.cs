@@ -986,14 +986,15 @@ public sealed class EngineDoubleTests
     }
 
     [Fact]
-    public async Task The_double_excludes_inactive_contacts_only_when_requested()
+    public async Task The_double_excludes_inactive_contacts_unless_requested()
     {
         var id = Guid.NewGuid();
-        foreach (var include in new[] { false, true })
+        foreach (var include in new bool?[] { null, false, true })
         {
             await using var engine = new EngineDouble(p =>
             {
-                p.ContactCards(new ContactCardOptions { IncludeInactive = include }, "fullname");
+                if (include is { } chosen) p.ContactCards(new ContactCardOptions { IncludeInactive = chosen }, "fullname");
+                else p.ContactCards("fullname");
                 p.Operation<None, Note>("people").WithoutRecord("The test reads a directory.").Allow(Rule.SignedIn()).ReadOnly()
                     .Handle(async (context, _, cancel) => new Note((await context.Contacts.DescribeAsync([id], cancel)).ContainsKey(id) ? "here" : "missing"));
             });
@@ -1001,7 +1002,7 @@ public sealed class EngineDoubleTests
             engine.SetContact(id, values);
             Assert.Equal("here", (await engine.CallAsync<Note>("people", cancellationToken: Cancel))!.Text);
             engine.SetContact(id, values, active: false);
-            Assert.Equal(include ? "here" : "missing", (await engine.CallAsync<Note>("people", cancellationToken: Cancel))!.Text);
+            Assert.Equal(include == true ? "here" : "missing", (await engine.CallAsync<Note>("people", cancellationToken: Cancel))!.Text);
         }
     }
 

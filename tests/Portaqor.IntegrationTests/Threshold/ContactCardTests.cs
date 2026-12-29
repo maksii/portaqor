@@ -67,9 +67,17 @@ public sealed class ContactCardTests(PostgresFixture postgres)
     }
 
     [Fact]
-    public async Task Inactive_contacts_are_included_by_default()
+    public async Task Inactive_contacts_are_omitted_by_default()
     {
         await using var product = await StartAsync(site => site.Dataverse.Update("contact", Ada, new { statecode = 1 }));
+        Assert.Equal([Ben], (await NamesAsync(product, Ada, Ben)).Keys);
+    }
+
+    [Fact]
+    public async Task A_host_can_include_inactive_contacts()
+    {
+        await using var product = await StartAsync(site => site.Dataverse.Update("contact", Ada, new { statecode = 1 }),
+            p => p.ContactCards(new ContactCardOptions { IncludeInactive = true }, "fullname", "emailaddress1"));
         Assert.Equal("Ada", (await NamesAsync(product, Ada))[Ada]);
     }
 
