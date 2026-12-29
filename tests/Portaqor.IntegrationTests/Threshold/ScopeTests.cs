@@ -115,5 +115,8 @@ public sealed class ScopeTests : IAsyncLifetime
         Assert.Equal([ScopeAnswer.Allowed], await AskAsync(_ada, "customers", ("case", $"{_own[0]:D}")));
         _evaluator.Answer = (_, _) => throw new InvalidOperationException("broken");
         Assert.Equal([ScopeAnswer.Refused], await AskAsync(_ada, "customers", ("room", "kitchen")));
+        // No answer in time is no answer.
+        _evaluator.Answer = (_, _) => throw new TimeoutException();
+        Assert.Equal([ScopeAnswer.Unknown], await AskAsync(_ada, "customers", ("room", "kitchen")));
     }
 }

@@ -341,7 +341,9 @@ public sealed class ContractSystem : IAccessEvaluator
 | A list | Nothing of the above | `AllowOnly` with at most 500 IDs, `AllowAll`, `Deny` |
 | A row to find | Nothing of the above, and the first step was `OnRecord` without an ID | `AllowOnly` with one ID, `Deny` |
 
-- Any other answer, an exception or no answer within 5 seconds denies. Answers are not cached.
+- Any other answer or an exception denies. Answers are not cached.
+- No answer within 5 seconds (`Limits:Evaluator`), a `TimeoutException` or a cancelled task means that nobody can
+  tell. Nothing is allowed, the page gets `unavailable`, and an open scope waits for the next check instead of ending.
 - `Input` is the validated input, `Changes` the new values. Name in `decidesBy` every column that the rule looks at.
 - A rule can be asked again, for a running job or a followed row.
 - When Dataverse or a service is not reachable, the page gets `unavailable`.

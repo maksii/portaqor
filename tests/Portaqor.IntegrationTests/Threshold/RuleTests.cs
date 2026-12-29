@@ -114,22 +114,24 @@ public sealed class RuleTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task An_evaluator_that_fails_or_answers_late_or_wrongly_denies()
+    public async Task An_evaluator_that_fails_or_answers_late_or_wrongly_never_allows()
     {
         var custom = Rule.Custom<Evaluator>();
         var never = new TaskCompletionSource<AccessAnswer>();
-        (string Name, Func<AccessQuestion, CancellationToken, Task<AccessAnswer>> Answer)[] broken =
+        // Without an answer nobody can tell: nothing is allowed, and the caller hears that it is an outage.
+        (string Name, bool IsRefusal, Func<AccessQuestion, CancellationToken, Task<AccessAnswer>> Answer)[] broken =
         [
-            ("throws at once", (_, _) => throw new InvalidOperationException("secret detail")),
-            ("fails later", async (_, _) => { await Task.Yield(); throw new HttpRequestException("away"); }),
-            ("is cancelled", (_, _) => Task.FromCanceled<AccessAnswer>(new CancellationToken(true))),
-            ("gives null", (_, _) => Task.FromResult<AccessAnswer>(null!)),
-            ("has no task", (_, _) => null!),
-            ("names an empty ID", (_, _) => Task.FromResult(AccessAnswer.AllowOnly(_other, Guid.Empty))),
-            ("names too many", (_, _) => Task.FromResult(AccessAnswer.AllowOnly([_other, .. Enumerable.Range(0, 500).Select(_ => Guid.CreateVersion7())]))),
-            ("never answers", (_, _) => never.Task),
-            ("answers too late", async (_, _) => { await Task.Delay(1500, CancellationToken.None); return AccessAnswer.AllowOnly(_other); }),
-            ("blocks its thread", (_, _) => { Thread.Sleep(1500); return Task.FromResult(AccessAnswer.AllowOnly(_other)); }),
+            ("throws at once", true, (_, _) => throw new InvalidOperationException("secret detail")),
+            ("fails later", true, async (_, _) => { await Task.Yield(); throw new HttpRequestException("away"); }),
+            ("is cancelled", false, (_, _) => Task.FromCanceled<AccessAnswer>(new CancellationToken(true))),
+            ("has its own limit", false, (_, _) => Task.FromException<AccessAnswer>(new TimeoutException("late"))),
+            ("gives null", true, (_, _) => Task.FromResult<AccessAnswer>(null!)),
+            ("has no task", true, (_, _) => null!),
+            ("names an empty ID", true, (_, _) => Task.FromResult(AccessAnswer.AllowOnly(_other, Guid.Empty))),
+            ("names too many", true, (_, _) => Task.FromResult(AccessAnswer.AllowOnly([_other, .. Enumerable.Range(0, 500).Select(_ => Guid.CreateVersion7())]))),
+            ("never answers", false, (_, _) => never.Task),
+            ("answers too late", false, async (_, _) => { await Task.Delay(1500, CancellationToken.None); return AccessAnswer.AllowOnly(_other); }),
+            ("blocks its thread", false, (_, _) => { Thread.Sleep(1500); return Task.FromResult(AccessAnswer.AllowOnly(_other)); }),
         ];
         await Task.WhenAll(broken.Select(async entry =>
         {
@@ -138,11 +140,21 @@ public sealed class RuleTests : IAsyncLifetime
             await using var world = await AccessWorld.StartAsync(settings: new() { ["Portaqor:Limits:Evaluator"] = "00:00:01" }, services: services => services.AddSingleton(evaluator));
             var ada = world.Contact();
             var mine = world.Dataverse.Add("smp_case", _other, new { smp_title = "other" });
-            Assert.False(await world.MayAsync(Privilege.Read, ada, mine, custom), entry.Name);
-            Assert.True(await world.ListAsync(ada, custom) is null or { Count: 0 }, entry.Name);
+            if (entry.IsRefusal)
+            {
+                Assert.False(await world.MayAsync(Privilege.Read, ada, mine, custom), entry.Name);
+                Assert.True(await world.ListAsync(ada, custom) is null or { Count: 0 }, entry.Name);
+                Assert.False(await world.MayAsync(Privilege.Read, ada, mine, Rule.All(Rule.SignedIn(), custom)), entry.Name);
+            }
+            else
+            {
+                Assert.Equal(ErrorCode.Unavailable, (await Assert.ThrowsAsync<PortaqorException>(() => world.MayAsync(Privilege.Read, ada, mine, custom))).Code);
+                Assert.Equal(ErrorCode.Unavailable, (await Assert.ThrowsAsync<PortaqorException>(() => world.ListAsync(ada, custom))).Code);
+                Assert.Equal(ErrorCode.Unavailable, (await Assert.ThrowsAsync<PortaqorException>(() => world.MayAsync(Privilege.Read, ada, mine, Rule.All(Rule.SignedIn(), custom)))).Code);
+            }
+
             // Next to a rule that allows, only that one counts.
             Assert.True(await world.MayAsync(Privilege.Read, ada, mine, Rule.Any(custom, Rule.SignedIn())), entry.Name);
-            Assert.False(await world.MayAsync(Privilege.Read, ada, mine, Rule.All(Rule.SignedIn(), custom)), entry.Name);
         }));
     }
 
