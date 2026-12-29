@@ -71,7 +71,7 @@ internal sealed class PresenceEndpoint(
     /// </summary>
     private const string Set = """
         WITH asked AS (
-            SELECT a.scope, a.scope_key, a.details, now() - a.age AS set_at, l.expires_at
+            SELECT a.scope, a.scope_key, a.details, now() - a.age AS set_at, least(l.expires_at, now() + interval '30 seconds') AS expires_at
               FROM unnest($5::text[], $6::text[], $7::jsonb[], $8::interval[]) AS a (scope, scope_key, details, age)
              CROSS JOIN LATERAL (
                 SELECT max(p.expires_at) AS expires_at FROM portaqor.live_presence p

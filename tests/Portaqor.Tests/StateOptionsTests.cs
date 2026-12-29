@@ -26,6 +26,19 @@ public sealed class StateOptionsTests
     }
 
     [Fact]
+    public void Only_conversation_scopes_can_choose_an_extended_return_window()
+    {
+        static void Register(PortaqorBuilder p, int seconds) =>
+            p.Scope("form").WithoutRecord("test").Allow(Rule.SignedIn())
+                .Conversations<Note>(1, TimeSpan.FromMinutes(10)).LeaveAfter(TimeSpan.FromSeconds(seconds));
+
+        Assert.Equal(TimeSpan.FromMinutes(5), TestModel.Valid(p => Register(p, 300)).Scopes["form"].LeaveAfter);
+        Assert.Contains("LeaveAfter", TestModel.OneProblem(p => Register(p, 301)), StringComparison.Ordinal);
+        Assert.Contains("LeaveAfter", TestModel.OneProblem(p => p.Scope("form").WithoutRecord("test").Allow(Rule.SignedIn())
+            .TrackPresence(includeContactIds: true).Details<Note>().LeaveAfter(TimeSpan.FromMinutes(5))), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Join_hints_can_stay_enabled_while_detail_changes_are_private()
     {
         var scope = TestModel.Valid(p => p.Scope("order").WithoutRecord("test").Allow(Rule.SignedIn())

@@ -18,9 +18,15 @@ internal readonly record struct ViewerPage(Viewer Viewer, Guid Page);
 /// <summary>How long a contact counts for a key.</summary>
 /// <param name="Until">By the clock of <see cref="TimeProvider.GetTimestamp"/>. 0 ends it at once.</param>
 /// <param name="IsOpen">False when no page has the key open any more, and the time only waits for one that comes back.</param>
-internal readonly record struct Lease(long Until, bool IsOpen)
+/// <param name="Extended">An opt-in long wait for navigation. Only applies when the last tab closes.</param>
+internal readonly record struct Lease(long Until, bool IsOpen, bool Extended = false)
 {
-    public Lease With(Lease other) => new(Math.Max(Until, other.Until), IsOpen || other.IsOpen);
+    public Lease With(Lease other)
+    {
+        if (Extended && other.IsOpen) return other;
+        if (other.Extended && IsOpen) return this;
+        return new(Math.Max(Until, other.Until), IsOpen || other.IsOpen, Extended || other.Extended);
+    }
 }
 
 internal sealed partial class LiveStreams
@@ -177,7 +183,7 @@ internal sealed partial class LiveStreams
         foreach (var row in current)
         {
             var polled = polls?.Grants.GetValueOrDefault(row.Key).Until ?? 0;
-            QueuePresence(row.Key, row.Value.With(new Lease(polled, polled > 0)));
+            QueuePresence(row.Key, row.Value.With(new Lease(polled, polled > 0 && polled > time.GetTimestamp())));
         }
 
         _wake.TrySetResult();
@@ -192,7 +198,9 @@ internal sealed partial class LiveStreams
                 if (!IsTracked(topic)) continue;
                 var viewer = new Viewer(site.Environment.Name, site.Name, topic.Question.Scope!.Name, topic.Question.Key.Value, contact);
                 var lease = isKnown && topic is { HeldFrom: null, IsRefused: false } ? LeaseOf(stream, stream == removed, topic.Question.Scope) : default;
-                if (stream.PageId is { } page && HasDetails(topic)) QueuePage(viewer, page, lease.Until);
+                // A long wait for a conversation never keeps the page's details beyond the normal crash bound.
+                if (stream.PageId is { } page && HasDetails(topic))
+                    QueuePage(viewer, page, lease.IsOpen ? lease.Until : Math.Min(lease.Until, time.GetTimestamp() + Ticks(MostAge)));
                 current[viewer] = lease.With(current.GetValueOrDefault(viewer));
             }
         }
@@ -208,7 +216,9 @@ internal sealed partial class LiveStreams
             return new(Math.Min(stream.EndsAt + Ticks(AtLeast(Renewing)), Math.Min(stream.ScopeDeadline, stream.CheckedAt + Ticks(lifetime))), IsOpen: true);
         }
         var wait = stream.EndedBy == Frame.EndOfTime ? AtLeast(Renewing) : stream.EndedBy == Frame.EndForRestart || stream.EndedBy == Frame.EndOfPermission ? AtLeast(Moving) : scope.LeaveAfter;
-        return new(time.GetTimestamp() + Ticks(wait), IsOpen: false);
+        // An extended navigation window is only for a page that disconnects, never a server-initiated end.
+        if (stream.EndedBy is not null && wait > MostAge) wait = MostAge;
+        return new(time.GetTimestamp() + Ticks(wait), IsOpen: false, Extended: wait > MostAge);
 
         TimeSpan AtLeast(TimeSpan needed) => scope.LeaveAfter > needed ? scope.LeaveAfter : needed;
     }

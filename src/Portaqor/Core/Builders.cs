@@ -1112,7 +1112,11 @@ public sealed class ScopeBuilder
     /// How long a contact still counts after the last page was closed, so that a change of page is no leave and join.
     /// The default is 1.2 seconds for scopes announcing changes and 5 seconds with details or conversations.
     /// </summary>
-    /// <param name="time">Zero for no reload grace or 1 to 30 seconds. Pages hear of a leave up to a second later.</param>
+    /// <param name="time">
+    /// Zero for no reload grace or 1 to 30 seconds. Conversation scopes allow up to five minutes after a stream closes.
+    /// The contact still counts, can receive private messages and keeps presence-bound state during this wait.
+    /// This does not extend an access grant, idle timeout or polling lease.
+    /// </param>
     public ScopeBuilder LeaveAfter(TimeSpan time)
     {
         _draft.Once(nameof(LeaveAfter)).LeaveAfter = time;
