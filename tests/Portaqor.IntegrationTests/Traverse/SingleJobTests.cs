@@ -317,7 +317,13 @@ public sealed class SingleJobTests(PostgresFixture postgres)
     [Fact]
     public async Task A_claimed_job_waits_for_one_that_an_older_instance_runs_and_nobody_has_looked_at()
     {
-        await using var lab = await JobLab.CreateAsync(postgres, p => Export(p, Task.CompletedTask));
+        var ran = 0;
+        await using var lab = await JobLab.CreateAsync(postgres, p => p.Job<Note, Answer>("export").WithoutRecord("test").Allow(Rule.SignedIn()).OneAtATime(input => input.Text)
+            .Handle((_, input, _) =>
+            {
+                Interlocked.Increment(ref ran);
+                return Task.FromResult(new Answer(input.Text));
+            }));
         await lab.ExecuteAsync(
             """
             INSERT INTO portaqor.job (id, environment, site, job_type, job_version, originator_kind, contact_id, reference, input, run_after)
@@ -331,7 +337,7 @@ public sealed class SingleJobTests(PostgresFixture postgres)
         await Eventually.PassesAsync(async () => Assert.Equal([$"{runs}"], await lab.ListAsync("SELECT id FROM portaqor.job WHERE single_key IS NOT NULL AND input->>'text' = 'A100'")));
         await Task.Delay(TimeSpan.FromSeconds(0.5), JobLab.Token);
         Assert.Equal(["queued 0"], await lab.ListAsync("SELECT state, failures FROM portaqor.job WHERE id = $1", waits));
-        Assert.DoesNotContain("started", await lab.TimelineAsync(waits));
+        Assert.Equal(0, ran);
         await lab.ExecuteAsync("UPDATE portaqor.job SET state = 'succeeded', finished_at = now(), worker_id = NULL, lease_until = NULL WHERE id = $1", runs);
         await lab.ExecuteAsync("UPDATE portaqor.job SET run_after = now() WHERE id = $1", waits);
         await lab.WaitForAsync(waits, "succeeded");
@@ -364,10 +370,15 @@ public sealed class SingleJobTests(PostgresFixture postgres)
                 return new Answer(input.Text);
             }));
         for (var number = 0; number < 12; number++) await StoreAsOlderAsync(lab, $"job{number}");
+        // The look at the keys takes longer than the next claims.
+        await lab.ExecuteAsync("""
+            CREATE FUNCTION portaqor.slow_look() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(0.5); RETURN NULL; END $$;
+            CREATE TRIGGER slow_look BEFORE UPDATE OF single_checked ON portaqor.job FOR EACH STATEMENT EXECUTE FUNCTION portaqor.slow_look()
+            """);
         await lab.StartAsync(new JobInstanceOptions
         {
             Times = JobLab.Short with { SweepEvery = TimeSpan.FromMinutes(5), PollEvery = TimeSpan.FromMilliseconds(5) },
-            Settings = new Dictionary<string, string?> { ["Portaqor:Workers:Count"] = "2", ["Portaqor:Workers:RunningPerContact"] = "20" },
+            Settings = new Dictionary<string, string?> { ["Portaqor:Workers:Count"] = "2", ["Portaqor:Workers:RunningPerContact"] = "20", ["Portaqor:Workers:RunningPerSite"] = "20" },
         });
 
         await Eventually.PassesAsync(async () => Assert.Equal(["succeeded 12"], await lab.ListAsync("SELECT state, count(*) FROM portaqor.job GROUP BY 1")));
