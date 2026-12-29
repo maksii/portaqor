@@ -51,6 +51,22 @@ public sealed class AskingTests(PostgresFixture postgres)
     private static Task<List<string>> ResultAsync(JobLab lab, Guid id) => lab.ListAsync("SELECT result->>'text', error_code FROM portaqor.job WHERE id = $1", id);
 
     [Fact]
+    public async Task A_hundred_questions_keep_one_summary_and_no_synthetic_inputs()
+    {
+        var calls = 0;
+        await using var lab = await JobLab.CreateAsync(postgres, p => Start(p, async (context, stop) => $"{await context.PollAsync(
+            "shipped", _ => Task.FromResult<int?>(++calls == 100 ? 7 : null), Backoff.Every(TimeSpan.FromMilliseconds(100)), TimeSpan.FromMinutes(2), stop)}"));
+        var worker = await lab.StartAsync(new JobInstanceOptions { Times = JobLab.Short with { PollEvery = TimeSpan.FromMilliseconds(50) } });
+        var id = await worker.StartJobAsync("ship", new Note("x"), Ada);
+
+        await lab.WaitForAsync(id, "succeeded", TimeSpan.FromSeconds(60));
+        Assert.Equal(["7 -"], await ResultAsync(lab, id));
+        Assert.Equal(100, calls);
+        Assert.Equal(["started", "delayed", "started", "succeeded"], await lab.TimelineAsync(id));
+        Assert.Equal(0L, await lab.ScalarAsync<long>("SELECT count(*) FROM portaqor.job_input WHERE job_id = $1", id));
+    }
+
+    [Fact]
     public async Task Work_that_answers_starts_once_also_when_the_handler_runs_again()
     {
         var (lab, id) = await RunAsync(async (context, stop) =>

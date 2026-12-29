@@ -243,7 +243,7 @@ internal sealed partial class JobEngine(
         var sentAt = _time.GetTimestamp();
         var jobs = await services.Database.QueryAsync(
             [(EngineSql.Unsynchronized, []), (EngineSql.Lock, []), (_isPaused ? EngineSql.ClaimPaused : EngineSql.Claim, parameters)], ClaimedJob.Read, cancellationToken);
-        StartClaim(jobs, sentAt);
+        await StartClaimAsync(jobs, sentAt, cancellationToken);
         return jobs.Count;
     }
 
@@ -258,12 +258,23 @@ internal sealed partial class JobEngine(
         _lostClaims--;
         _askLostAfter = sentAt + (long)(_times.AskLostAgain.TotalSeconds * _time.TimestampFrequency);
         if (jobs.Count > 0) LogFoundLost(logger, jobs.Count);
-        StartClaim(jobs, sentAt);
+        await StartClaimAsync(jobs, sentAt, cancellationToken);
     }
 
-    private void StartClaim(List<ClaimedJob> jobs, long claimedAt)
+    private async Task StartClaimAsync(List<ClaimedJob> jobs, long claimedAt, CancellationToken cancellationToken)
     {
         if (jobs.Count == 0) return;
+        // The claim can spend most of its time waiting for the lock, before PostgreSQL assigns any leases. A slow answer on the network
+        // looks the same. Verify ownership and take a fresh lease before running any code, including handlers that never use the context.
+        if (_time.GetElapsedTime(claimedAt) >= _times.RenewEvery)
+        {
+            claimedAt = _time.GetTimestamp();
+            var held = await RenewAsync(jobs.Select(job => job.Id), jobs.Select(job => job.Attempt), cancellationToken);
+            jobs.RemoveAll(job => !held.ContainsKey(job.Id));
+            for (var index = 0; index < jobs.Count; index++)
+                if (held[jobs[index].Id]) jobs[index] = jobs[index] with { IsCancelRequested = true };
+        }
+
         List<JobAttempt>? pending = null;
         foreach (var job in jobs)
         {
@@ -425,13 +436,15 @@ internal sealed partial class JobEngine(
         }
     }
 
+    private async Task<Dictionary<Guid, bool>> RenewAsync(IEnumerable<Guid> jobs, IEnumerable<int> attempts, CancellationToken cancellationToken) =>
+        (await services.Database.QueryAsync(
+            EngineSql.Renew, [DbValue.Of(jobs), DbValue.Of(attempts), DbValue.Of(instance.Id), DbValue.Of(_times.Lease)],
+            reader => (Id: reader.GetGuid(0), IsCancelRequested: reader.GetBoolean(2)), cancellationToken)).ToDictionary(row => row.Id, row => row.IsCancelRequested);
+
     private async Task<int> RenewAllAsync(IReadOnlyList<JobAttempt> attempts, CancellationToken cancellationToken)
     {
         var sentAt = _time.GetTimestamp();
-        var held = (await services.Database.QueryAsync(
-            EngineSql.Renew,
-            [DbValue.Of(attempts.Select(attempt => attempt.Lease.JobId)), DbValue.Of(attempts.Select(attempt => attempt.Lease.Attempt)), DbValue.Of(instance.Id), DbValue.Of(_times.Lease)],
-            reader => (Id: reader.GetGuid(0), IsCancelRequested: reader.GetBoolean(2)), cancellationToken)).ToDictionary(row => row.Id, row => row.IsCancelRequested);
+        var held = await RenewAsync(attempts.Select(attempt => attempt.Lease.JobId), attempts.Select(attempt => attempt.Lease.Attempt), cancellationToken);
         foreach (var attempt in attempts)
         {
             if (!held.TryGetValue(attempt.Lease.JobId, out var isCancelRequested))
@@ -456,6 +469,8 @@ internal sealed partial class JobEngine(
         try
         {
             await services.Startup.WaitUntilReadyAsync(_stopping.Token);
+            // A sweep can end a job without claiming it. The trigger must know its end work by then too.
+            await instance.Announced.WaitAsync(_stopping.Token);
             long? lookedAt = null;
             while (!_stopping.IsCancellationRequested)
             {

@@ -11,8 +11,9 @@ internal sealed class TableRetention(IDatabase database, RetentionSettings setti
     // The first number is the lock. It stays as it is for ever, because two versions run side by side during an upgrade.
     public static IReadOnlyList<RetentionTable> Tables { get; } =
     [
-        // Steps, inputs and the timeline go with the job.
-        new(10, "job", "finished_at", TimeSpan.FromSeconds(10), settings => settings.Jobs),
+        // The end hook and the notice still need the job, its steps and its timeline. Look up only work on this job in job_ends.
+        new(10, "job", "finished_at", TimeSpan.FromSeconds(10), settings => settings.Jobs,
+            "(SELECT false FROM portaqor.job e WHERE e.ends = t.id AND e.finished_at IS NULL LIMIT 1) IS NOT FALSE"),
         // Retention can be shorter than a call. Its claim and audit intention must survive until it can finish.
         new(11, "request_key", "created_at", TimeSpan.FromSeconds(10), settings => settings.RequestKeys, "(t.state <> 'started' OR t.deadline_at <= now())"),
         new(12, "incoming_event", "received_at", TimeSpan.FromMinutes(1), settings => settings.EventKeys),

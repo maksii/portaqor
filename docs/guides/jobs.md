@@ -240,6 +240,8 @@ public sealed record FinishCase(Guid CaseId);
 
 A page that starts it for a closed case gets `denied` at once. `Allow` still holds during the whole job, so a contact who loses the
 web role is stopped. `AllowStart` can hold a condition without a rule about the caller, because `Allow` is asked as well.
+For a schedule, the first worker checks `AllowStart` and records success before the handler runs. A retry or a return from a wait
+still checks `Allow` and skips the start condition.
 
 ## Work with systems that know no request keys
 
@@ -288,7 +290,8 @@ the code `outcome_unknown` and is not repeated. [Retry](#retry-or-submit-again) 
 
 `PollAsync` returns null at the deadline, which counts from the first question, also over failures and restarts. Between two questions that are 10 or
 more seconds apart, and after half a minute of shorter pauses, the job gives its worker back and the handler runs again from the top. `Unavailable`
-counts as no answer yet. A cancellation ends the wait at once.
+counts as no answer yet. A cancellation ends the wait at once. The timeline groups the pauses that released a worker into one
+`delayed` entry for that poll, with the number of pauses and the last wake-up time. Polls use no input rows.
 
 ## Clean up after the end
 
@@ -326,14 +329,18 @@ public sealed class ReleaseCopy : IJobEndHandler<CopyOrder>
 }
 ```
 
-- It is queued together with the end and runs as a job of its own, `ended:order.copy` on the staff page, with up to 10 attempts. Like every job
+- At startup a worker waits until PostgreSQL has registered its hooks and notices. A cancellation sent directly to the API before then
+  can return `unavailable`. Try again when the service is ready.
+- Portaqor queues the hook when the job ends. It runs as a job of its own, `ended:order.copy` on the staff page, with up to 10 attempts. Like every job
   it can run again after an interruption, so put changes into steps.
 - `Outcome`, `Code` and `Reason` say how the job ended, and `TryGetStep` reads the steps that it had finished. `MayHaveStarted` is true for a step of
   `StartOnceAsync` whose work may exist in the other system.
 - It works for the application, because the contact can have lost the access. Use `AsApplication` for Dataverse.
 - A job that goes on elsewhere, for example after a shutdown, has not ended. Inside a handler `context.StopReason` tells the difference: undo
   something only after `JobStop.Cancelled`.
-- A failed job that staff [start again](#retry-or-submit-again) ends once more, and the code runs again.
+- A failed job that staff [start again](#retry-or-submit-again) ends once more, and the code runs again. Each hook sees the reason and
+  finished steps of its own end, even if the retry has already finished. Retention keeps the job and its data until pending hooks and
+  notices have finished.
 
 `NotifyStarter` sends the message `job.ended` to the contact who started the job, also when no page follows it. It holds the job ID, type, state,
 code, reason and record, but no input or result. One active tab gets it; pass `LiveDelivery.AllTabs` for all of them. The page

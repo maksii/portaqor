@@ -14,7 +14,7 @@ internal sealed class EndedWork(Registrations registrations, IDatabase database,
     private const string Load = """
         SELECT s.id, s.job_version, s.input, s.originator_kind, s.contact_id, s.originator_name, s.record_table, s.record_id,
                (SELECT t.detail->'failure'->>'reason' FROM portaqor.job_timeline t
-                 WHERE t.job_id = s.id AND t.kind = $2 AND t.detail ? 'failure' ORDER BY t.seq DESC LIMIT 1)
+                 WHERE t.job_id = s.id AND t.kind = $2 AND t.attempt = $3 ORDER BY t.seq DESC LIMIT 1)
           FROM portaqor.job e JOIN portaqor.job s ON s.id = e.ends AND s.environment = e.environment AND s.site = e.site
          WHERE e.id = $1
         """;
@@ -39,12 +39,12 @@ internal sealed class EndedWork(Registrations registrations, IDatabase database,
         using (call.Timings.Measure(CallPart.Database))
         {
             found = await database.QueryAsync<(Guid, int, byte[]?, Originator, RowReference?, string?)>(
-                Load, [DbValue.Of(call.Run.JobId), DbValue.Of(how.State)],
+                Load, [DbValue.Of(call.Run.JobId), DbValue.Of(how.State), DbValue.Of(how.Attempt)],
                 reader => (reader.GetGuid(0), reader.GetInt32(1), reader.Get<byte[]>(2), StoredJob.ReadOriginator(reader, 3),
                     reader.IsDBNull(6) || reader.IsDBNull(7) ? null : new RowReference(reader.GetString(6), reader.GetGuid(7)), reader.Get<string>(8)), cancellationToken);
             if (found is not [{ Input: not null }]) throw new PermanentJobException("The data of the ended job does not exist any more.");
             steps = (await database.QueryAsync(
-                    "SELECT name, result FROM portaqor.job_step WHERE job_id = $1", [DbValue.Of(found[0].Id)],
+                    "SELECT name, result FROM portaqor.job_step WHERE job_id = $1 AND attempt <= $2", [DbValue.Of(found[0].Id), DbValue.Of(how.Attempt)],
                     reader => (Name: reader.GetString(0), Result: reader.Get<byte[]>(1)), cancellationToken))
                 .ToDictionary(step => step.Name, step => step.Result, StringComparer.Ordinal);
         }
@@ -80,5 +80,5 @@ internal sealed class EndedWork(Registrations registrations, IDatabase database,
     };
 
     /// <summary>Written by the trigger: how the job ended this time. Staff can start a failed one again, and then it ends once more.</summary>
-    private sealed record StoredEnd(string State, string? Code);
+    private sealed record StoredEnd(string State, string? Code, int Attempt);
 }

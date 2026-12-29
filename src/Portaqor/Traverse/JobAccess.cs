@@ -11,7 +11,7 @@ using Portaqor.Threshold;
 namespace Portaqor.Traverse;
 
 internal sealed partial class JobAccess(
-    IDatabase database, IAccessControl access, Registrations registrations, SiteRegistry sites, PortaqorSettings settings, SingleJobs singles, ILogger<JobAccess> logger) : IJobAccess
+    IDatabase database, IAccessControl access, Registrations registrations, SiteRegistry sites, PortaqorSettings settings, SingleJobs singles, IInstance instance, ILogger<JobAccess> logger) : IJobAccess
 {
     /// <summary>$1 environment, $2 site, $3 type, $4 key. The job with this key, or null in a row when there are jobs whose key nobody knows.</summary>
     private const string Single = """
@@ -51,6 +51,8 @@ internal sealed partial class JobAccess(
         }
 
         if (!await question.AllowsAsync(job, site, definition, rules)) throw Denied(jobId, rules.Label);
+        // A caller can reach the API before readiness. Cancelling a queued or waiting job can end it immediately.
+        if (action == JobAction.Cancel && !job.IsFinished && definition.HasEndWork) JobControl.RequireAnnouncement(instance);
         return View(job, site, rules) with { CanCancel = action is JobAction.Watch ? await question.MayCancelAsync(job, site, definition) : null };
     }
 

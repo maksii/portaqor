@@ -34,8 +34,8 @@ internal static class EngineSql
     /// time of the last claim that took only work of systems.
     /// </para>
     /// <para>
-    /// A job that waits for a lock of <c>Exclusive</c> is no candidate, so it keeps no other one back. The trigger <c>job_lock</c> decides: of two
-    /// candidates with one lock it leaves the second in the queue.
+    /// Of the candidates for one free lock of <c>Exclusive</c>, only the oldest takes part in the turn between sites. PostgreSQL may update the
+    /// chosen rows in any order. The trigger <c>job_lock</c> still decides if an operation takes the lock during the claim.
     /// </para>
     /// </remarks>
     public const string Claim = $"""
@@ -101,10 +101,11 @@ internal static class EngineSql
             SELECT least($1, ceil($1::numeric / greatest(1, count(DISTINCT (environment, site)))) + 1)::int AS n FROM open_lane
         ),
         candidate AS (
-            SELECT o.environment, o.site, o.is_public, o.job_type, o.site_max, o.type_max, o.site_n, o.public_n, o.type_n,
+            SELECT DISTINCT ON (o.environment, c.lock_hash, CASE WHEN c.lock_hash IS NULL THEN c.id END)
+                   o.environment, o.site, o.is_public, o.job_type, o.site_max, o.type_max, o.site_n, o.public_n, o.type_n,
                    o.source, o.source_n, o.class_n, c.*
               FROM open_lane o CROSS JOIN LATERAL (
-                SELECT j.id, j.run_after, j.contact_id
+                SELECT j.id, j.run_after, j.contact_id, j.lock_hash
                   FROM portaqor.job j
                  WHERE j.state = 'queued'
                    AND j.environment = o.environment AND j.site = o.site AND j.is_public = o.is_public
@@ -117,6 +118,7 @@ internal static class EngineSql
                            AND (x.until IS NULL OR x.until >= statement_timestamp()))
                  ORDER BY j.run_after, j.id
                  LIMIT (SELECT n FROM take)) c
+             ORDER BY o.environment, c.lock_hash, CASE WHEN c.lock_hash IS NULL THEN c.id END, c.run_after, c.id
         ),
         ranked AS (
             SELECT c.*,
@@ -204,8 +206,8 @@ internal static class EngineSql
     /// version, $6 lease.
     /// </summary>
     public const string ClaimPaused = $"""
-        WITH locked AS (
-            SELECT j.id FROM portaqor.job j
+        WITH ready AS (
+            SELECT j.id, j.environment, j.lock_hash, j.run_after FROM portaqor.job j
               JOIN unnest($3::text[], $4::int[], $5::int[]) AS t (job_type, min_version, max_version)
                 ON t.job_type = j.job_type AND j.job_version BETWEEN t.min_version AND t.max_version
              WHERE j.state = 'queued' AND j.released AND j.run_after <= statement_timestamp()
@@ -215,6 +217,9 @@ internal static class EngineSql
                      AND (x.until IS NULL OR x.until >= statement_timestamp()))
              ORDER BY j.run_after, j.id LIMIT $1
                FOR NO KEY UPDATE OF j SKIP LOCKED
+        ), locked AS (
+            SELECT DISTINCT ON (environment, lock_hash, CASE WHEN lock_hash IS NULL THEN id END) id FROM ready
+             ORDER BY environment, lock_hash, CASE WHEN lock_hash IS NULL THEN id END, run_after, id
         ), claimed AS (
             UPDATE portaqor.job j
                SET state = 'running', attempt = j.attempt + 1, worker_id = $2,
