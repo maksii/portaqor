@@ -15,6 +15,15 @@ public sealed class PostgresTests(PostgresFixture postgres, ITestOutputHelper ou
     }
 
     [Fact]
+    public async Task The_shared_server_keeps_the_suite_on_a_disposable_volume()
+    {
+        var server = await postgres.ServerAsync();
+        var storage = await server.RunAsync("sh", "-c", "stat -f -c %T \"$PGDATA\"");
+        Assert.NotEqual("tmpfs", storage.Trim());
+        Assert.Equal("off", await RunAsync(server.ConnectionString(), "show fsync"));
+    }
+
+    [Fact]
     public async Task Databases_are_quick_copies_of_one_template_and_separate()
     {
         await postgres.ServerAsync();
