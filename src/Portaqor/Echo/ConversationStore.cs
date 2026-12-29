@@ -49,6 +49,11 @@ internal sealed partial class ConversationStore(NpgsqlConnection connection, Sit
         BinaryPrimitives.WriteUInt16LittleEndian(stamp[4..], (ushort)options.MinParticipants);
         stamp[6] = 1; // Per-entry storage format, isolated from hosts that overwrite a whole history.
         stamp[7] = options.ShowTime ? (byte)1 : (byte)0;
+        // These settings determine which visits the server records at open and on later writes.
+        // Keep the high nibble clear for the UUID version.
+        if (options.ResolveParticipants) stamp[7] |= 2;
+        if (options.ResolveAuthors) stamp[7] |= 4;
+        if (options.OnChange is not null) stamp[7] |= 8;
         BinaryPrimitives.WriteInt64LittleEndian(stamp[8..], (options.IdleAtMost ?? definition.Idle).Ticks);
         return [Guid.Empty, new Guid(stamp)];
     }

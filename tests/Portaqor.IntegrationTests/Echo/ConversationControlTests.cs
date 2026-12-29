@@ -184,6 +184,42 @@ public sealed class ConversationControlTests(PostgresFixture postgres)
     }
 
     [Fact]
+    public async Task Switching_identity_or_observation_policies_does_not_reuse_an_active_room()
+    {
+        var plain = new ConversationOptions();
+        var current = plain;
+        await using var world = await EchoWorld.StartAsync(postgres, register: p =>
+            p.Scope("order").WithoutRecord("An order in the test.").Allow(Rule.SignedIn())
+                .Conversations<Comment>(3, TimeSpan.FromMinutes(1), _ => current));
+        var ada = Guid.NewGuid();
+        await using var page = await world.OpenAsync(ada, Order);
+        await page.UntilAsync("ready");
+        using var client = world.Client(ada);
+        var original = (await RequestAsync(client, "open")).GetProperty("id").GetGuid();
+        await RequestAsync(client, "send", id: original);
+        var rooms = new HashSet<Guid> { original };
+        foreach (var policy in new[]
+        {
+            plain with { ResolveParticipants = true },
+            plain with { ResolveAuthors = true },
+            plain with { OnChange = (_, _, _) => Task.CompletedTask },
+        })
+        {
+            current = policy;
+            Assert.Equal(JsonValueKind.Null, (await RequestAsync(client)).GetProperty("id").ValueKind);
+            await RequestAsync(client, "send", id: original, expected: 409);
+            var id = (await RequestAsync(client, "open")).GetProperty("id").GetGuid();
+            Assert.True(rooms.Add(id));
+            await RequestAsync(client, "send", id: id);
+            current = plain;
+            await RequestAsync(client, "send", id: id, expected: 409);
+            Assert.Equal(original, (await RequestAsync(client)).GetProperty("id").GetGuid());
+        }
+        Assert.Equal(1L, await world.ScalarAsync("SELECT count(*) FROM portaqor.conversation_participant"));
+        Assert.Equal(1L, await world.ScalarAsync("SELECT count(*) FROM portaqor.conversation_author"));
+    }
+
+    [Fact]
     public async Task A_departed_reader_is_resolvable_only_with_explicit_participant_permission()
     {
         await using var world = await StartAsync(new ConversationOptions { AllowServerEnd = true, ResolveParticipants = true });

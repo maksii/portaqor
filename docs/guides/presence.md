@@ -339,8 +339,9 @@ See the [server options](../contracts.md#conversation-requests) for audience, re
 and limits. Upgrade every instance together, or drain conversations first. Older hosts that stored all
 messages together cannot join rooms that store one row per message. They can still start separate
 conversations with their old rules. Changing history, invitation timing, retention, minimum participation,
-visibility of times or tracking of read marks can also select a different room. End old rooms or let
-them expire before switching back.
+visibility of times or tracking of read marks can also select a different room. Enabling or disabling
+author lookup, participant lookup or change callbacks selects a separate room so that the new policy
+applies from the first visit. End old rooms or let them expire before switching back.
 
 ### Keep consent and end a conversation from the host
 
