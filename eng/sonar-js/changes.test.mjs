@@ -1,7 +1,21 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { resolve } from 'node:path';
-import { addedIssues, fileType, profileRules, projectContext } from './changes.mjs';
+import { addedIssues, fileType, profileRules, projectContext, reportedSource } from './changes.mjs';
+
+test('a promise reported on a whole test changes when only the test body changes', () => {
+  const source = ["test('stream', async () => {", '  await open();', '});'];
+  const diagnostic = (lines, line) => ({
+    path: 'example.mjs', ruleId: 'S9383', message: 'Unhandled promise', line,
+    source: reportedSource(lines, { line, endLine: line + 2 }),
+  });
+  const before = diagnostic(source, 1);
+  const moved = diagnostic(['', ...source], 2);
+  const changed = diagnostic([source[0], '  await reconnect();', source[2]], 1);
+  assert.deepEqual(addedIssues([before], [moved]), []);
+  assert.deepEqual(addedIssues([before], [changed]), [changed]);
+  assert.equal(reportedSource(source, { line: 2 }), 'await open();');
+});
 
 test('a change inside an existing function can raise its complexity at the same declaration', () => {
   const before = { path: 'site/page.mjs', line: 12, source: 'function check() {', ruleId: 'S3776', message: 'Complexity 18' };

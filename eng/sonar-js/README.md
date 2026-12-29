@@ -13,8 +13,8 @@ plugin version. When the version in the server job changes, update the version a
 The pinned plugin publishes Sonar way and Sonar agentic AI. It has no separate Sonar way extended profile.
 The launcher combines the published defaults for each language and respects source and test rule scopes.
 Configuration discovery uses tracked `tsconfig.json` files and skips ignored build products and nested worktrees.
-The check compares findings by file, rule, message and reported source line.
-This catches changes to function complexity even if the declaration hasn't moved. A new finding blocks the push, except for S9382
+The check compares findings by file, rule, message and every line in the reported range.
+This catches changes inside a call even if the first line stays the same. A new finding blocks the push, except for S9382
 (`await` inside a loop), which the local profiles also report for deliberately ordered work. The check lists those locations for review.
 Server-specific rules, custom settings and issue history can still produce different results. As on the server, minified CDN copies
 can be skipped by the analyzer.

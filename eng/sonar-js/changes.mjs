@@ -39,6 +39,11 @@ export function profileRules(metadata) {
   return rules;
 }
 
+// The bridge counts both endpoints, starting at line one. A call may span a whole test.
+export function reportedSource(lines, { line, endLine }) {
+  return lines.slice(line - 1, endLine ?? line).join('\n').trim();
+}
+
 // Cloud findings may point to a declaration well before the edited lines. Compare
 // diagnostics including their messages and source, allowing line numbers to move.
 export function addedIssues(before, after) {

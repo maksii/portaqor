@@ -5,7 +5,7 @@ import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpa
 import { createRequire } from 'node:module';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { createInterface } from 'node:readline';
-import { addedIssues, fileType, included, profileRules, projectContext } from './sonar-js/changes.mjs';
+import { addedIssues, fileType, included, profileRules, projectContext, reportedSource } from './sonar-js/changes.mjs';
 import { analyzerArchive, extractZip, tool } from './sonar-js/tools.mjs';
 
 const version = '14.0.0.46108';
@@ -70,8 +70,8 @@ function collect({ filePath, result }, files) {
   const failure = result.error || result.parsingErrors?.[0]?.message;
   if (failure) throw new Error(path + ' - ' + failure);
   const lines = files[filePath].fileContent.split('\n');
-  return (result.issues ?? []).map(({ line, ruleId, message }) => ({
-    path, line, ruleId, message, source: lines[line - 1]?.trim(),
+  return (result.issues ?? []).map(issue => ({
+    path, line: issue.line, ruleId: issue.ruleId, message: issue.message, source: reportedSource(lines, issue),
   }));
 }
 
