@@ -85,8 +85,15 @@ internal sealed record DataverseMessage(Guid OrganizationId, string EventId, int
         // A link has no primary row, only the one that it starts from.
         if (row.Id == Guid.Empty && target is { } from) row = new RowReference(Text(from, "LogicalName"), Id(from, "Id"));
         if (row.Id == Guid.Empty) throw Invalid($"The event names no row. Register webhooks for single messages, not for {message}Multiple.");
-        var columns = target is { } changed && changed.TryGetProperty("Attributes", out var attributes) ? attributes.EnumerateArray().ToList() : [];
-        return new DataverseMessage(organization, $"{key}|{row.Id:D}", depth, user, new DataverseChange(message, row, [.. columns.Select(column => Text(column, "key"))], time));
+        string[] columns = [];
+        if (target is { } changed && changed.TryGetProperty("Attributes", out var attributes))
+        {
+            columns = new string[attributes.GetArrayLength()];
+            var index = 0;
+            foreach (var column in attributes.EnumerateArray()) columns[index++] = Text(column, "key");
+        }
+
+        return new DataverseMessage(organization, $"{key}|{row.Id:D}", depth, user, new DataverseChange(message, row, columns, time));
     }
 
     // RemoteExecutionContext uses key/value pairs. Keep only parameters named by the application's contract.
