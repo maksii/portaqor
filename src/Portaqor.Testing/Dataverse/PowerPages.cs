@@ -44,7 +44,12 @@ public sealed partial class PowerPagesSite
     private const string RoleLink = "powerpagecomponent_mspp_webrole_contact";
     private const int SiteSetting = 9, WebRole = 11, TablePermission = 18;
     private readonly FakeDataverse _d;
-    private (long Version, List<Rule> List, Dictionary<Guid, (bool Active, bool Everyone, bool Anonymous)> Roles)? _model;
+    private SiteRules? _model;
+
+    private sealed record SiteRules(long Version, List<Rule> Permissions, Dictionary<Guid, (bool Active, bool Everyone, bool Anonymous)> Roles)
+    {
+        public List<List<Rule>> Chains { get; } = ActiveChains(Permissions);
+    }
 
     private sealed record Rule(Guid Id, bool Active, string? Table, Rights Rights, int Scope, string? Relationship, Guid? Parent, IReadOnlyList<Guid> Roles, string? Query);
 
@@ -328,29 +333,59 @@ public sealed partial class PowerPagesSite
     /// <summary>Every usable chain, from the permission on the table up to its root.</summary>
     private IEnumerable<List<Rule>> Chains(Guid contact, Rights right, string table)
     {
-        var (_, permissions, roles) = Load();
+        var model = Load();
+        var roles = model.Roles;
         var mine = roles.Where(r => r.Value is { Active: true, Everyone: true }).Select(r => r.Key).ToHashSet();
         var (first, second) = Model == DataModel.Standard ? ("adx_webroleid", "contactid") : ("powerpagecomponentid", "contactid");
         foreach (var link in _d.Store.Where(_d.Tables[LinkName], second, contact))
             if (link[first] is Guid role && roles.TryGetValue(role, out var facts) && facts is { Active: true, Anonymous: false }) mine.Add(role);
 
-        return UsableChains(permissions, mine, right, table);
+        return MatchingChains(model.Chains, mine, table, right);
     }
 
-    private static IEnumerable<List<Rule>> UsableChains(List<Rule> permissions, HashSet<Guid> mine, Rights right, string table)
+    private static IEnumerable<List<Rule>> MatchingChains(List<List<Rule>> chains, HashSet<Guid> mine, string table, Rights right)
     {
-        foreach (var leaf in permissions.Where(p => p.Table == table && p.Rights.HasFlag(right)))
+        Dictionary<Guid, bool>? inherited = null;
+        foreach (var chain in chains)
         {
-            var chain = new List<Rule>();
-            for (var current = leaf; ; current = permissions.Find(p => p.Id == chain[^1].Parent))
+            if (chain[0].Table != table || !chain[0].Rights.HasFlag(right)) continue;
+            var root = chain[^1];
+            if (chain.Count == 1)
             {
-                if (current is null || !current.Active || chain.Contains(current) || chain.Count == 16) break;
+                if (mine.Overlaps(root.Roles)) yield return chain;
+                continue;
+            }
+            // Siblings share one decision for this contact, including when no role matched.
+            inherited ??= [];
+            if (!inherited.TryGetValue(root.Id, out var granted)) inherited[root.Id] = granted = mine.Overlaps(root.Roles);
+            if (granted) yield return chain;
+        }
+    }
+
+    // The paths depend only on this version of the site. Check the contact's roles on every request.
+    private static List<List<Rule>> ActiveChains(List<Rule> permissions)
+    {
+        Dictionary<Guid, Rule>? byId = null;
+        var result = new List<List<Rule>>(permissions.Count);
+        foreach (var leaf in permissions)
+        {
+            if (!leaf.Active || leaf.Table is null) continue;
+            var chain = new List<Rule>();
+            Rule? current = leaf;
+            while (current is { Active: true } && chain.Count < 16 && !chain.Contains(current))
+            {
                 chain.Add(current);
-                if (current.Scope == (int)Scope.Parent) continue;
-                if (current.Roles.Any(mine.Contains)) yield return chain;
-                break;
+                if (current.Scope != (int)Scope.Parent)
+                {
+                    result.Add(chain);
+                    break;
+                }
+                if (current.Parent is not { } parent) break;
+                byId ??= permissions.ToDictionary(rule => rule.Id);
+                current = byId.GetValueOrDefault(parent);
             }
         }
+        return result;
     }
 
     private bool Reaches(List<Rule> chain, int level, DataverseRow row, Guid contact, Dictionary<Guid, FetchXml>? queries = null)
@@ -401,15 +436,14 @@ public sealed partial class PowerPagesSite
         return _d.Store.Where(_d.Tables[many.Intersect], own, row.Id).Select(r => _d.Store.Find(other, (Guid)r[far]!)).OfType<DataverseRow>();
     }
 
-    private (long, List<Rule>, Dictionary<Guid, (bool Active, bool Everyone, bool Anonymous)>) Load()
+    private SiteRules Load()
     {
         if (_model is { } known && known.Version == _d.Store.Version) return known;
         var roles = new Dictionary<Guid, (bool, bool, bool)>();
         var permissions = new List<Rule>();
         if (Model == DataModel.Standard) LoadStandard(permissions, roles);
         else LoadEnhanced(permissions, roles);
-        _model = (_d.Store.Version, permissions, roles);
-        return _model.Value;
+        return _model = new SiteRules(_d.Store.Version, permissions, roles);
     }
 
     private void LoadStandard(List<Rule> permissions, Dictionary<Guid, (bool, bool, bool)> roles)
