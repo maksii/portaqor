@@ -52,7 +52,7 @@ internal sealed class RowDecisions(RuleReader rules, RowAccessMaker accesses, Qu
             // Writes, version comparisons, separate application joins and declared data always use the original checked read.
             var row = access is RowAccess.Refused ? null
                 : access is RowAccess.Filtered filter and not RowAccess.Mapped { Beside: not EveryRow }
-                    && caller.ContactId.HasValue && caller.MaxAge > TimeSpan.Zero
+                    && caller.ContactId.HasValue && data.RecordAge(caller.MaxAge) > TimeSpan.Zero
                     && data is { Target: TargetKind.Record, Named: Privilege.Read, Reads.Count: 0, Lookups.Count: 0, Links.Count: 0 }
                     && request.Call.Definition is OperationDefinition { ReadOnly: true, IsFileAction: false, ExpectsVersion: null } or JobDefinition
                 ? await facts.Records.FindAsync(caller, data, table, filter, id, cancellationToken)

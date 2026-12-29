@@ -74,6 +74,16 @@ public abstract class CallBuilder<TSelf, TInput> : RuleBuilder<TSelf> where TSel
     private protected CallBuilder(CallDraft draft) : base(draft) { }
 
     /// <summary>
+    /// Tighten the age of successful record checks without refreshing roles or permissions more often.
+    /// Zero disables sharing. The host limit and <c>MaxDecisionAge</c> still apply.
+    /// </summary>
+    public TSelf MaxRecordAge(TimeSpan age)
+    {
+        Draft.Once(nameof(MaxRecordAge)).MaxRecordAge = age;
+        return Self;
+    }
+
+    /// <summary>
     /// Columns of the table that the handler may read, filter and sort by. The contact then also needs the Read privilege.
     /// </summary>
     public TSelf Reads(params string[] columns)
@@ -849,6 +859,16 @@ public sealed class ScopeBuilder
     public ScopeBuilder MaxDecisionAge(TimeSpan time)
     {
         _draft.Once(nameof(MaxDecisionAge)).MaxDecisionAge = time;
+        return this;
+    }
+
+    /// <summary>
+    /// Tighten the age of successful record checks for this scope. Zero asks for the row at every check.
+    /// The host limit and <c>MaxDecisionAge</c> still apply. Use <c>RecheckEvery</c> for the interval on open streams.
+    /// </summary>
+    public ScopeBuilder MaxRecordAge(TimeSpan age)
+    {
+        _draft.Once(nameof(MaxRecordAge)).MaxRecordAge = age;
         return this;
     }
 

@@ -52,7 +52,7 @@ public sealed partial class DocumentedValuesTests
             var set = Load(($"Portaqor:{row.Key}", row.Value));
             Assert.True(
                 usual.Limits == set.Limits && usual.Retention == set.Retention && usual.Workers == set.Workers && usual.Live == set.Live && usual.Files == set.Files
-                    && usual.MaxDecisionAge == set.MaxDecisionAge && usual.Paused == set.Paused && usual.Database.AutoUpgrade == set.Database.AutoUpgrade
+                    && usual.MaxDecisionAge == set.MaxDecisionAge && usual.MaxRecordAge == set.MaxRecordAge && usual.Paused == set.Paused && usual.Database.AutoUpgrade == set.Database.AutoUpgrade
                     && usual.Proxy.ForwardLimit == set.Proxy.ForwardLimit,
                 $"contracts.md says that the default of {row.Key} is {row.Value}.");
         });

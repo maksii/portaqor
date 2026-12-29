@@ -334,11 +334,18 @@ column that decides access, such as the owner or `parentcustomerid`, needs `Chan
 By default, an operation can use roles and permissions up to 60 seconds old (`Decisions:MaxAge`).
 Set `.MaxDecisionAge(TimeSpan.Zero)` on a registration to ask Dataverse every time.
 
+To keep the role and permission caches while asking for the record every time, set
+`Decisions:MaxRecordAge` to `00:00:00`. For one sensitive operation, job or scope, use
+`.MaxRecordAge(TimeSpan.Zero)` on that registration. A positive duration lets callers reuse a
+successful check up to that age. The shortest of the host record limit, registration record limit
+and effective decision age applies. A scope checked by a handler respects both registrations.
+
 A read-only operation that needs only the record ID and version can share a successful record check
 with another operation or a [live scope](live-updates.md#choose-how-often-to-check-a-scope). On each instance,
 concurrent tabs wait for one query when the site, contact, Dataverse identity, row, privileges, rule and filter match.
 Starting and running a job use separate grants for the page and worker. Shared queries have their own trace,
-so a page trace alone can undercount Dataverse requests. Each check runs your custom evaluator again. Portaqor never caches a refusal. A read of declared data,
+so a page trace alone can undercount Dataverse requests. Each check runs your custom evaluator again.
+Portaqor never caches a refusal. A read of declared data,
 a version comparison or a write still reads the row. A simple baseline read on a site using
 `PortalUser` can share a check made as the same mapped user. An application query for a mixed rule
 or a join cannot use that grant.

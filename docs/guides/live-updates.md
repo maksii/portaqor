@@ -359,6 +359,14 @@ for it to finish. An outage holds events until the check succeeds. Other scopes 
 the contact and jobs still get their own checks. Opening a stream, polling and claiming a notification
 always run the rule.
 
+For an inbox with stricter access requirements, set `Live:MaxDecisionAge` to `00:00:00` and
+`Live:RecheckEvery` to `00:00:05`. Streams then ask for fresh facts and check the contact, jobs
+and scopes without a separate interval every five seconds. They hold delivery seven seconds
+after the last check began if the new answer has not arrived. These shorter intervals cost
+more Dataverse requests. The age limit also applies to polling and caps explicit scope ages.
+A scope with its own `.RecheckEvery(...)` keeps its interval. Set `.MaxRecordAge(...)` to
+limit reuse of the record check independently from roles and permissions.
+
 ## Limits
 
 - Serve over HTTP/2, or several open tabs block further calls.

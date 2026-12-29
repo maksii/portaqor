@@ -79,6 +79,7 @@ internal sealed class CallScopes(CallState call, Registrations registrations, IA
     private bool HasPassed(ScopeDefinition scope) =>
         call.Originator.Kind is OriginatorKind.Contact && call.Definition is CallDefinition { Public: null, Data: var checkedFor }
         && (scope.MaxDecisionAge is null || maxAge <= scope.MaxDecisionAge)
+        && checkedFor.RecordAge(maxAge) <= scope.Data.RecordAge(maxAge)
         && (checkedFor.Required & scope.Data.Required) == scope.Data.Required && IsSameRule(checkedFor.Rule, scope.Data.Rule);
 
     /// <summary>A custom rule is never the same: its answer can depend on the input, which a scope does not have.</summary>

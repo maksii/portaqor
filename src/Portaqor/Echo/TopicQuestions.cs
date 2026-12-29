@@ -41,7 +41,7 @@ internal sealed class TopicQuestions(IJobAccess jobs, IAccessControl access, Reg
     private readonly bool _hasIntervals = registrations.Scopes.Values.Any(scope => scope.RecheckEvery is not null);
 
     // Default streams keep the 60-second revocation bound, including the time until their next check.
-    private readonly TimeSpan _maxAge = settings.MaxDecisionAge < LiveStreams.MostAge ? settings.MaxDecisionAge : LiveStreams.MostAge;
+    private readonly TimeSpan _maxAge = TimeSpan.FromTicks(Math.Min(settings.MaxDecisionAge.Ticks, (settings.Live.MaxDecisionAge ?? LiveStreams.MostAge).Ticks));
 
     /// <summary>Only a positive scope grant with its own future deadline may skip this round.</summary>
     public Task<IReadOnlyDictionary<Question, TopicAnswer>> RecheckAsync(
@@ -150,8 +150,11 @@ internal sealed class TopicQuestions(IJobAccess jobs, IAccessControl access, Reg
 
         return results;
 
-        TimeSpan Age(ScopeDefinition scope) =>
-            scope.MaxDecisionAge is { } age && (scope.Shown is null || age < _maxAge) ? age : _maxAge;
+        TimeSpan Age(ScopeDefinition scope)
+        {
+            var age = scope.MaxDecisionAge is { } own && (scope.Shown is null || own < _maxAge) ? own : _maxAge;
+            return settings.Live.MaxDecisionAge is { } limit && limit < age ? limit : age;
+        }
     }
 
     private async Task<IEnumerable<TopicAnswer>> AskContactAsync(CallState call, CancellationToken cancellationToken)

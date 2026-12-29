@@ -52,24 +52,25 @@ internal sealed class RecordFacts
         var where = access.Where.Given(table.PrimaryKey, id);
         if (where is RowPredicate.NoRow) return null;
         var key = new Key(caller, data, table, where, id, (access as RowAccess.Mapped)?.User);
-        var (grant, at) = await _rows.GetAsync(key, caller.MaxAge, caller.Purpose, token);
+        var (grant, at) = await _rows.GetAsync(key, data.RecordAge(caller.MaxAge), caller.Purpose, token);
         return grant.Row is { } row ? new CheckedRow(table.Name, id, row.Values.GetValueOrDefault(Row.VersionColumn) as string ?? "", row, at, access) : null;
     }
 
     public async Task<IEnumerable<Guid>> VisibleAsync(Caller caller, DataRules data, TableInfo table, RowPredicate where, MappedUser? user, Guid[] ids, CancellationToken token)
     {
         // A fresh check must use the very same actor and predicate as a shared one.
-        if (caller.MaxAge == TimeSpan.Zero)
+        var age = data.RecordAge(caller.Call.Definition?.Data.RecordAge(caller.MaxAge) ?? caller.MaxAge);
+        if (age == TimeSpan.Zero)
             return (await ReadAsync(caller.Environment, table, where, user, [.. ids], caller.Purpose, token)).Keys;
 
         if (ids is [var only])
         {
             var key = new Key(caller, data, table, where, only, user);
-            var (grant, _) = await _rows.GetAsync(key, caller.MaxAge, caller.Purpose, token);
+            var (grant, _) = await _rows.GetAsync(key, age, caller.Purpose, token);
             return grant.Row is null ? [] : ids;
         }
 
-        var rows = await _rows.GetManyAsync([.. ids.Select(id => new Key(caller, data, table, where, id, user))], 500, caller.MaxAge, caller.Purpose, token);
+        var rows = await _rows.GetManyAsync([.. ids.Select(id => new Key(caller, data, table, where, id, user))], 500, age, caller.Purpose, token);
         return rows.Values.Where(grant => grant.Row is not null).Select(grant => grant.Row!.Id);
     }
 

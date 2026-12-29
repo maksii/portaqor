@@ -59,6 +59,93 @@ public sealed class RecordAgeTests : IAsyncLifetime
             [(scope, new ScopeKey($"{_row:D}"))], age ?? Minute, null, AccessWorld.Token))[0] == ScopeAnswer.Allowed;
     }
 
+    [Fact]
+    public async Task The_host_can_disable_record_grants_without_reloading_roles()
+    {
+        await using var world = await AccessWorld.StartAsync(Register, time: _clock, like: _world, services: s => s.AddSingleton(_evaluator),
+            settings: new() { ["Portaqor:Decisions:MaxRecordAge"] = "00:00:00" });
+        var scope = world.Get<Registrations>().Scopes["case"];
+        for (var i = 0; i < 2; i++)
+        {
+            Assert.True(await world.IsAllowedAsync("snapshot", _ada, new CaseInput(_row)));
+            Assert.Equal(ScopeAnswer.Allowed, Assert.Single(await world.Access.DecideScopesAsync(world.Call(null, _ada, kind: CallKind.Stream),
+                [(scope, new ScopeKey($"{_row:D}"))], Minute, null, AccessWorld.Token)));
+            Assert.Equal((i + 1) * 2, Reads);
+        }
+
+        Assert.Single(world.Dataverse.Requests.For("contact"));
+    }
+
+    [Fact]
+    public async Task Each_call_and_scope_can_require_a_fresher_record_even_within_one_handler()
+    {
+        await using var world = await AccessWorld.StartAsync(p =>
+        {
+            var rule = Rule.All(Rule.Baseline(), Rule.Where("statecode = 0"));
+            p.Scope("fresh").OnRecord("smp_case").Allow(rule).MaxRecordAge(TimeSpan.Zero);
+            p.Scope("normal").OnRecord("smp_case").Allow(rule);
+            p.Operation<CaseInput, None>("normal").OnRecord("smp_case", input => input.CaseId, Privilege.Read)
+                .ReadOnly().Allow(rule).Handle((_, _, _) => Task.FromResult(None.Value));
+            p.Operation<CaseInput, None>("strict").OnRecord("smp_case", input => input.CaseId, Privilege.Read)
+                .ReadOnly().MaxRecordAge(TimeSpan.FromSeconds(5)).Allow(rule).Handle((_, _, _) => Task.FromResult(None.Value));
+        }, time: _clock, like: _world);
+        var input = new CaseInput(_row);
+        Assert.True(await world.IsAllowedAsync("normal", _ada, input));
+        _clock.Advance(TimeSpan.FromSeconds(4));
+        Assert.True(await world.IsAllowedAsync("strict", _ada, input));
+        Assert.Equal(1, Reads);
+        world.Dataverse.Update("smp_case", _row, new { statecode = 1 });
+        _clock.Advance(TimeSpan.FromSeconds(2));
+        var (call, decision) = await world.DecideAsync("normal", _ada, input);
+        Assert.True(decision.IsAllowed);
+        var scopes = new CallScopes(call, world.Get<Registrations>(), world.Access, Minute);
+        var key = new ScopeKey($"{_row:D}");
+        await scopes.AllowAsync(scopes.Find("normal"), key, AccessWorld.Token);
+        Assert.Equal(1, Reads);
+        var error = await Assert.ThrowsAsync<PortaqorException>(() => scopes.AllowAsync(scopes.Find("fresh"), key, AccessWorld.Token));
+        Assert.Equal(ErrorCode.Denied, error.Code);
+        Assert.Equal(2, Reads);
+        Assert.False(await world.IsAllowedAsync("strict", _ada, input));
+        Assert.Equal(4, Reads); // The operation also asks which part of Rule.All refused the row.
+    }
+
+    [Fact]
+    public async Task Shorter_stream_checks_hold_delivery_through_a_slow_answer()
+    {
+        await using var world = await AccessWorld.StartAsync(Register, time: _clock, like: _world, services: s => s.AddSingleton(_evaluator),
+            settings: new() { ["Portaqor:Live:RecheckEvery"] = "00:00:03", ["Portaqor:Live:MaxDecisionAge"] = "00:00:00" });
+        var streams = world.Get<LiveStreams>();
+        var questions = world.Get<TopicQuestions>();
+        await streams.RestartAsync("0a1b2c3d", new EventPosition(1000, 0), AccessWorld.Token);
+        var call = world.Call(null, _ada, kind: CallKind.Stream);
+        var scope = world.Get<Registrations>().Scopes["case"];
+        Question[] topics = [Question.AboutContact, Question.AboutScope(scope, new ScopeKey($"{_row:D}"))];
+        var stream = streams.Open(new DefaultHttpContext(), call, [.. questions.TopicsOf(topics)], null);
+        streams.Begin(stream, await questions.AskAsync(call, topics, Minute, AccessWorld.Token), null, []);
+        Assert.Equal(1, Reads);
+        _clock.Advance(TimeSpan.FromSeconds(3));
+        var receiver = Assert.Single(streams.Tick());
+        var askedAt = _clock.GetTimestamp();
+        var answers = await questions.RecheckAsync(call, streams, receiver, Minute, AccessWorld.Token);
+        Assert.Equal(2, Reads);
+        _clock.Advance(TimeSpan.FromSeconds(2));
+        streams.Tick();
+        Assert.All(stream.Topics, topic => Assert.NotNull(topic.HeldFrom));
+        _clock.Advance(TimeSpan.FromSeconds(3));
+        streams.Apply(receiver, answers, askedAt);
+        Assert.All(stream.Topics, topic => Assert.NotNull(topic.HeldFrom));
+        Assert.Single(streams.Tick());
+        streams.Remove(stream);
+
+        var opening = streams.Open(new DefaultHttpContext(), call, [.. questions.TopicsOf(topics)], null);
+        var initial = await questions.AskAsync(call, topics, Minute, AccessWorld.Token);
+        _clock.Advance(TimeSpan.FromSeconds(5));
+        streams.Begin(opening, initial, null, []);
+        Assert.All(opening.Topics, topic => Assert.NotNull(topic.HeldFrom));
+        Assert.Single(streams.Tick());
+        streams.Remove(opening);
+    }
+
     [Theory]
     [InlineData("PortalUser")]
     [InlineData("Application")]
