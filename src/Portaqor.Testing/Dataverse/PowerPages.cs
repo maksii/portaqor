@@ -116,12 +116,22 @@ public sealed partial class PowerPagesSite
     /// <summary>Web roles by name.</summary>
     internal IReadOnlyDictionary<string, Guid> Roles()
     {
-        lock (_d.Store.Gate)
-        {
-            var (table, name, site) = Model == DataModel.Standard ? ("adx_webrole", "adx_name", "adx_websiteid") : ("powerpagecomponent", "name", "powerpagesiteid");
-            return _d.Store.All(table).Where(row => row.LookupId(site) == WebsiteId && (Model == DataModel.Standard || row["powerpagecomponenttype"] is WebRole))
-                .GroupBy(row => (string)row[name]!, StringComparer.Ordinal).ToDictionary(rows => rows.Key, rows => rows.First().Id, StringComparer.Ordinal);
-        }
+        lock (_d.Store.Gate) return RoleRows().GroupBy(row => row.Name, StringComparer.Ordinal).ToDictionary(rows => rows.Key, rows => rows.First().Id, StringComparer.Ordinal);
+    }
+
+    /// <summary>Look up one role while creating a contact under the store lock.</summary>
+    internal Guid? RoleId(string name)
+    {
+        foreach (var row in RoleRows())
+            if (row.Name == name) return row.Id;
+        return null;
+    }
+
+    private IEnumerable<(string Name, Guid Id)> RoleRows()
+    {
+        var (table, name, site) = Model == DataModel.Standard ? ("adx_webrole", "adx_name", "adx_websiteid") : ("powerpagecomponent", "name", "powerpagesiteid");
+        foreach (var row in _d.Store.Where(_d.Tables[table], site, WebsiteId))
+            if (Model == DataModel.Standard || row["powerpagecomponenttype"] is WebRole) yield return ((string)row[name]!, row.Id);
     }
 
     /// <summary>Switches a web role or a table permission on or off.</summary>

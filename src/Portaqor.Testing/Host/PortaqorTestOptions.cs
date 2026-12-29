@@ -55,6 +55,9 @@ public sealed record PortaqorTestOptions
 
     internal void Validate()
     {
+        if (!Enum.IsDefined(DataModel)) throw new ArgumentOutOfRangeException(nameof(DataModel));
+        if (EnhancedAuthorization && DataModel != DataModel.Enhanced)
+            throw new ArgumentException("Enhanced authorization requires DataModel.Enhanced.", nameof(DataModel));
         ArgumentNullException.ThrowIfNull(DataverseRequests);
         ArgumentNullException.ThrowIfNull(PortalRequests);
         ArgumentOutOfRangeException.ThrowIfNegative(LogLimit);
@@ -68,6 +71,15 @@ public sealed record PortaqorTestOptions
         }
     }
 
-    /// <summary>How the site stores its roles and permissions.</summary>
-    public DataModel DataModel { get; init; } = DataModel.Standard;
+    private readonly DataModel? _dataModel;
+
+    /// <summary>How the site stores its roles and permissions. Defaults to Standard unless enhanced authorization is enabled.</summary>
+    public DataModel DataModel
+    {
+        get => _dataModel ?? (EnhancedAuthorization ? DataModel.Enhanced : DataModel.Standard);
+        init => _dataModel = value;
+    }
+
+    /// <summary>Enable enhanced authorization with mapped users and generated privileges. Requires enhanced storage. Off by default.</summary>
+    public bool EnhancedAuthorization { get; init; }
 }

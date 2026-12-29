@@ -138,6 +138,19 @@ A change of roles, permissions or people counts at once in the test host by defa
 Set `UseDatabaseTemplate` to `false` to run migrations from scratch. Both modes use a private database
 that is removed with the host. `StartAnotherAsync` shares that database.
 
+Choose storage and authorization separately.
+
+- `new PortaqorTestOptions { DataModel = DataModel.Enhanced }` stores roles in `powerpagecomponent`.
+  `Rule.Baseline()` still checks standard table permissions.
+- `new PortaqorTestOptions { EnhancedAuthorization = true }` selects enhanced storage, turns on
+  enhanced authorization and gives the application users the privileges to act for contacts.
+  `Rule.MayCreate` also requires the contact to be able to read the new row. Explicitly selecting
+  `DataModel.Standard` with enhanced authorization is an error.
+
+`env.Dataverse.Contact(...)` creates a mapped user for each site with enhanced authorization.
+To test a missing or disabled mapping, create a contact with `env.Dataverse.Add("contact", ...)`
+and add only the mappings you want with `env.Site.MapUser(...)`.
+
 ## Choose what the fakes keep
 
 The fakes retain requests for inspection. Keep only the ones you need, especially when testing private payloads.
@@ -191,6 +204,10 @@ Instances started with the same portal key share its public certificate. If you 
 new instances use the new certificate. The files used by running instances stay unchanged.
 
 ## Unit-test a handler
+
+Services registered with the double can inject `IConfiguration`. It includes the built-in test settings and
+`EngineDoubleOptions.Settings`. A configuration registered by your module or through
+`EngineDoubleOptions.Services` takes precedence for injection.
 
 `EngineDouble` runs your registered handlers in memory, without a host, PostgreSQL or Dataverse. It follows the rules of
 the engine: a step result has to survive JSON, a step name counts once, a wait ends the run, and the next run starts at the top.

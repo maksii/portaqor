@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Net;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Xunit;
 
@@ -42,6 +43,37 @@ public sealed class EngineDoubleTests
         engine.SetViewers("private", "room", viewer);
         Assert.Equal("Editor", (await engine.CallAsync<Copied>("roles", new Note("team"), cancellationToken: Cancel))!.Name);
         Assert.Empty((await engine.CallAsync<Copied>("roles", new Note("private"), cancellationToken: Cancel))!.Name);
+    }
+
+    [Fact]
+    public async Task A_registered_service_can_read_the_configuration_of_the_engine_double()
+    {
+        static void Register(PortaqorBuilder p)
+        {
+            p.Services.AddSingleton<ConfiguredLabel>();
+            p.Operation<None, Copied>("configured").WithoutRecord("test").Allow(Rule.SignedIn()).ReadOnly().Handle<ConfiguredOperation>();
+        }
+
+        await using var defaults = new EngineDouble(Register);
+        Assert.Equal(new Copied("pages"), await defaults.CallAsync<Copied>("configured", cancellationToken: Cancel));
+
+        var options = new EngineDoubleOptions { Settings = new Dictionary<string, string?> { ["Orders:Label"] = "mine" } };
+        await using var engine = new EngineDouble(Register, options);
+        Assert.Equal(new Copied("mine"), await engine.CallAsync<Copied>("configured", cancellationToken: Cancel));
+
+        var custom = new ConfigurationBuilder().AddInMemoryCollection([new("Orders:Label", "override")]).Build();
+        await using var replaced = new EngineDouble(Register, options with { Services = services => services.AddSingleton<IConfiguration>(custom) });
+        Assert.Equal(new Copied("override"), await replaced.CallAsync<Copied>("configured", cancellationToken: Cancel));
+    }
+
+    private sealed class ConfiguredLabel(IConfiguration configuration)
+    {
+        public string Value => configuration["Orders:Label"] ?? configuration["Portaqor:Sites:customers:ClientId"]!;
+    }
+
+    private sealed class ConfiguredOperation(ConfiguredLabel label) : IHandler<OperationContext, None, Copied>
+    {
+        public Task<Copied> HandleAsync(OperationContext context, None input, CancellationToken cancellationToken) => Task.FromResult(new Copied(label.Value));
     }
 
     [Fact]

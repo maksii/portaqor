@@ -2739,7 +2739,8 @@ The package `Portaqor.Testing` runs your registrations in the real host, in the 
 | `DataverseRequests`, `PortalRequests` | `Include` selects requests to retain. `Limit` keeps the most recent matches. Defaults keep all, zero keeps none |
 | `MinimumLogLevel`, `LogLimit` | Keep all host logs from `Information` by default. Set `None` or a zero limit to disable them |
 | `StartupTimeout`, `EventTimeout` | Wait for application startup and for each live event, respectively. Both default to 30 seconds |
-| `DataModel` | `Standard` or `Enhanced` |
+| `DataModel` | Storage for roles and permissions. Defaults to `Standard` unless enhanced authorization is enabled |
+| `EnhancedAuthorization` | Use mapped users and generated privileges. Off by default, including with enhanced storage. Enabling it requires `DataModel.Enhanced` and selects it when omitted |
 
 | Member of the page | Meaning |
 | --- | --- |

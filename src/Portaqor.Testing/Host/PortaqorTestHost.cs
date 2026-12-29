@@ -82,8 +82,9 @@ public sealed class PortaqorTestHost : IAsyncDisposable
         var connection = await databases.CreateAsync(options.UseDatabaseTemplate, cancellationToken);
         var dataverse = new FakeDataverse("main");
         dataverse.Requests.Capture = options.DataverseRequests;
+        var site = dataverse.Site(SiteName, options.DataModel, enhancedAuthorization: options.EnhancedAuthorization ? 3 : 0);
         var shared = new TestEnvironment(
-            register, options, dataverse, dataverse.Site(SiteName, options.DataModel), new FakePortal { Capture = options.PortalRequests },
+            register, options, dataverse, site, new FakePortal { Capture = options.PortalRequests },
             databases, connection, Directory.CreateTempSubdirectory("portaqor-testing-").FullName);
         try
         {
@@ -91,7 +92,11 @@ public sealed class PortaqorTestHost : IAsyncDisposable
             await shared.Portal.StartAsync();
             options.Prepare(dataverse, shared.Site);
             foreach (var name in new[] { "pages", "jobs" })
-                dataverse.Application(name, dataverse.AddRole($"Portaqor {name}").Grant(Rights.All, [.. dataverse.Tables.Keys]).GrantServiceUser());
+            {
+                var role = dataverse.AddRole($"Portaqor {name}").Grant(Rights.All, [.. dataverse.Tables.Keys]).GrantServiceUser();
+                if (options.EnhancedAuthorization) role.GrantActForContacts();
+                dataverse.Application(name, role);
+            }
         }
         catch
         {
@@ -261,7 +266,7 @@ public sealed class PortaqorTestHost : IAsyncDisposable
             [$"Portaqor:Environments:{dataverse.Name}:Primary"] = "true",
             [$"{Prefix}:Environment"] = dataverse.Name,
             [$"{Prefix}:WebsiteId"] = shared.Site.WebsiteId.ToString("D"),
-            [$"{Prefix}:PermissionModel"] = options.DataModel.ToString(),
+            [$"{Prefix}:PermissionModel"] = options.EnhancedAuthorization ? "Enhanced" : "Standard",
             [$"{Prefix}:Issuer"] = portal.Issuer,
             [$"{Prefix}:Origin"] = portal.Url.GetLeftPart(UriPartial.Authority),
             [$"{Prefix}:ClientId"] = portal.ClientId,

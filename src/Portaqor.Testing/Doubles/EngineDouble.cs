@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Text.Json;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging.Abstractions;
 using Portaqor.Calls;
 using Portaqor.Configuration;
@@ -69,10 +70,12 @@ public sealed partial class EngineDouble : IAsyncDisposable
         builder.DataverseToken((_, _) => throw new PortaqorTestException("The double does not call Dataverse."));
         register(builder);
         Options.Services(services);
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(settings).Build();
+        services.TryAddSingleton<IConfiguration>(configuration);
         _services = services.BuildServiceProvider();
         try
         {
-            _model = new PortaqorModel(new ConfigurationBuilder().AddInMemoryCollection(settings).Build(), builder, _services).Require();
+            _model = new PortaqorModel(configuration, builder, _services).Require();
         }
         catch
         {
