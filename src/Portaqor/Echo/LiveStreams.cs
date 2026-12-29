@@ -34,8 +34,8 @@ internal sealed partial class LiveStreams(PortaqorSettings settings, SiteRegistr
     private static readonly TimeSpan CheckDetailedEvery = TimeSpan.FromSeconds(22.5);
 
     /// <summary>
-    /// A permission counts this long after the question about it. Facts were at most as old then, so access ends within 60 seconds. After it
-    /// events wait for the next answer.
+    /// Default grants last this long after their check. The default facts are at most as old, so access ends within 60 seconds.
+    /// A scope may choose its own age and interval. The contact must still pass this often.
     /// </summary>
     public static readonly TimeSpan MostAge = TimeSpan.FromSeconds(30);
 
@@ -454,10 +454,12 @@ internal sealed partial class LiveStreams(PortaqorSettings settings, SiteRegistr
             {
                 // A contact check must not renew this grant. A delayed retained answer cannot revive a held topic.
                 var next = answer.RecheckAt ?? stream.CheckedAt + Ticks(every);
-                if (answer.RecheckAt.HasValue && (topic.HeldFrom is not null || next <= time.GetTimestamp()))
+                var now = time.GetTimestamp();
+                if (answer.Answer == ScopeAnswer.Allowed && (now >= next + Ticks(MostAge - CheckEvery)
+                    || answer.RecheckAt.HasValue && (topic.HeldFrom is not null || next <= now)))
                 {
                     answer = new TopicAnswer(ScopeAnswer.Unknown, null);
-                    stream.Receiver.CheckAt = time.GetTimestamp();
+                    stream.Receiver.CheckAt = now;
                 }
 
                 topic.RecheckAt = answer.Answer == ScopeAnswer.Allowed ? next : 0;

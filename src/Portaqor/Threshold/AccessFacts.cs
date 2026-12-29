@@ -8,8 +8,8 @@ using Portaqor.Tether;
 namespace Portaqor.Threshold;
 
 /// <summary>
-/// The facts behind all decisions, kept for a short time: the model of each site, each contact on each site, and the grants of each path. It also
-/// knows what makes them wrong. Singleton, safe for concurrent use.
+/// The site models, contacts, role and path grants, and positive record checks used to decide access.
+/// Knows which changes invalidate them. Singleton, safe for concurrent use.
 /// </summary>
 internal sealed class AccessFacts : IDisposable
 {

@@ -431,7 +431,10 @@ public sealed record ExportCase(Guid CaseId);
 - `Rule.MayCreate(table, lookup)` is about a new row whose lookup leads to the row of the registration. It also works for scopes and `Watch`.
 - `Rule.MayCreate<ExportCase>("smp_comment", input => new { smp_caseid = input.CaseId })` takes the columns from the input. Name
   every column that a permission depends on. An ID is enough for a lookup to one table, otherwise use a `RowReference`.
-- In a custom rule call `question.MayCreateAsync(table, values, cancel)`.
+- In a custom rule call `question.MayCreateAsync(table, values, cancel)`. It uses the same caller and
+  `MaxDecisionAge` as the rule, including when a scope requires a fresh check.
+- When a job uses `Rule.WhereRow<T>` or `Rule.MayCreate<T>` in `Allow`, `Rule.Owner()` checks it again
+  with that job's stored input when the contact watches, cancels or answers the job.
 
 The answer is the one of a create by the contact, in both permission models: with parent permissions, Append and Append To, and
 every web role. It is always no for visitors, systems and schedules. The rule only answers. It creates nothing and gives the handler no right.

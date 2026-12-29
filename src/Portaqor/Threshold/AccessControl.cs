@@ -30,7 +30,10 @@ internal sealed partial class AccessControl(
     }
 
     public async Task<bool> MayCreateAsync(CallState call, string table, IReadOnlyDictionary<string, object?> values, CancellationToken cancellationToken) =>
-        await creates.RefusalAsync(await write.CallerAsync(call, cancellationToken), table, values, cancellationToken) is null;
+        await MayCreateAsync(await write.CallerAsync(call, cancellationToken), table, values, cancellationToken);
+
+    public async Task<bool> MayCreateAsync(Caller caller, string table, IReadOnlyDictionary<string, object?> values, CancellationToken cancellationToken) =>
+        await creates.RefusalAsync(caller, table, values, cancellationToken) is null;
 
     public async Task CheckStampAsync(CallState call, DataRules rules, string table, CancellationToken cancellationToken)
     {

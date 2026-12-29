@@ -43,7 +43,7 @@ internal static class Hints
     public const string Cancel = "cancel:";
 
     /// <summary>
-    /// Followed by <c>contact/{environment}/{id}</c>, <c>site/{environment}/{site}</c> <c>path/{environment}/{path}</c> or
+    /// Followed by <c>contact/{environment}/{id}</c>, <c>site/{environment}/{site}</c>, <c>path/{environment}/{path}</c> or
     /// <c>row/{environment}/{table}/{id}</c>. An empty row ID clears the whole table.
     /// </summary>
     public const string Access = "access:";

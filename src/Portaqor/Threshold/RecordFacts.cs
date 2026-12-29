@@ -17,16 +17,22 @@ internal sealed class RecordFacts(IApplicationConnection dataverse, TimeProvider
     {
         // GetManyAsync only receives one contact, table and fitted filter at a time.
         var first = keys[0];
-        var ids = keys.Select(key => key.Id).ToHashSet();
-        var where = RowPredicate.AllOf(PathReader.In(first.Table, ids), first.Where);
-        var rows = first.User is { } user
-            ? await dataverse.FindMappedAsync(first.Contact.Site.Environment, user, first.Table.Name, where, keys.Count, purpose, token)
-            : await dataverse.FindRowsAsync(first.Contact.Site.Environment, first.Table.Name, [], where, keys.Count, purpose, token);
-        if (rows is null || rows.Any(row => !ids.Contains(row.Id)) || rows.DistinctBy(row => row.Id).Count() != rows.Count)
-            throw new PortaqorException(ErrorCode.Failed, "Dataverse answered with other rows than the permission check asked for.");
-        var found = rows.ToDictionary(row => row.Id);
+        var found = await ReadAsync(dataverse, first.Contact.Site.Environment, first.Table, first.Where, first.User,
+            [.. keys.Select(key => key.Id)], purpose, token);
         return keys.ToDictionary(key => key, key => new Fact<Grant>(new Grant(found.GetValueOrDefault(key.Id), key.Weight), Keep: found.ContainsKey(key.Id)));
     });
+
+    private static async Task<Dictionary<Guid, Row>> ReadAsync(IApplicationConnection connection, EnvironmentRuntime environment,
+        TableInfo table, RowPredicate filter, MappedUser? user, HashSet<Guid> ids, DataversePurpose purpose, CancellationToken token)
+    {
+        var where = RowPredicate.AllOf(PathReader.In(table, ids), filter);
+        var rows = user is not null
+            ? await connection.FindMappedAsync(environment, user, table.Name, where, ids.Count, purpose, token)
+            : await connection.FindRowsAsync(environment, table.Name, [], where, ids.Count, purpose, token);
+        if (rows is null || rows.Any(row => !ids.Contains(row.Id)) || rows.DistinctBy(row => row.Id).Count() != rows.Count)
+            throw new PortaqorException(ErrorCode.Failed, "Dataverse answered with other rows than the permission check asked for.");
+        return rows.ToDictionary(row => row.Id);
+    }
 
     public async Task<CheckedRow?> FindAsync(Caller caller, DataRules data, TableInfo table, RowAccess.Filtered access, Guid id, CancellationToken token)
     {
@@ -39,6 +45,10 @@ internal sealed class RecordFacts(IApplicationConnection dataverse, TimeProvider
 
     public async Task<IEnumerable<Guid>> VisibleAsync(Caller caller, DataRules data, TableInfo table, RowPredicate where, MappedUser? user, Guid[] ids, CancellationToken token)
     {
+        // A fresh check must use the very same actor and predicate as a shared one.
+        if (caller.MaxAge == TimeSpan.Zero)
+            return (await ReadAsync(dataverse, caller.Environment, table, where, user, [.. ids], caller.Purpose, token)).Keys;
+
         var rows = await _rows.GetManyAsync([.. ids.Select(id => new Key(caller, data, table, where, id, user))], 500, caller.MaxAge, caller.Purpose, token);
         return rows.Values.Where(grant => grant.Row is not null).Select(grant => grant.Row!.Id);
     }
