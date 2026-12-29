@@ -440,7 +440,9 @@ sealed class Portaqor.JobBuilder<TContext, TInput, TResult> : CallBuilder<JobBui
     JobBuilder<TContext, TInput, TResult?> OnEnded<THandler>()
     JobBuilder<TContext, TInput, TResult?> OnEnded<THandler>(IReadOnlyList<JobEnd> outcomes)
     JobBuilder<TContext, TInput, TResult?> OneAtATime(Func<TInput, Guid> key)
+    JobBuilder<TContext, TInput, TResult?> OneAtATime(Func<TInput, Guid> key, WhenRunning whenRunning)
     JobBuilder<TContext, TInput, TResult?> OneAtATime(Func<TInput, String?> key)
+    JobBuilder<TContext, TInput, TResult?> OneAtATime(Func<TInput, String?> key, WhenRunning whenRunning)
     JobBuilder<TContext, TInput, TResult?> OutageDelays(Backoff every, Double jitter = 0.2)
     JobBuilder<TContext, TInput, TResult?> Progress<TData>()
     JobBuilder<TContext, TInput, TResult?> ReleaseLockBeforeEndHandler()
@@ -836,9 +838,14 @@ struct Portaqor.StateWriteOptions : IEquatable<StateWriteOptions>
 sealed class Portaqor.StepContext : IEquatable<StepContext>
     String IdempotencyKey { get; init; }
     new(String IdempotencyKey)
+sealed class Portaqor.Traverse.JobSuspendedException : Exception, ISerializable
 enum Portaqor.WhenBusy
     Queue = 1
     Refuse = 0
+enum Portaqor.WhenRunning
+    Refuse = 2
+    RefuseDifferentInput = 1
+    Reuse = 0
 class Portaqor.WorkContext : PortaqorContext
     new()
     virtual DateTimeOffset CreatedAt { get; }
