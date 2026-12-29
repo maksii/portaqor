@@ -21,16 +21,7 @@ public sealed class ChildPermissionTests(PostgresFixture postgres)
     [InlineData(true)]
     public async Task Order_subscriptions_follow_the_configured_role_policy_on_open_and_recheck(bool strict)
     {
-        var settings = new Dictionary<string, string?>
-        {
-            ["Portaqor:Decisions:MaxAge"] = "00:30:00",
-            ["Portaqor:Live:MaxDecisionAge"] = "00:30:00",
-            ["Portaqor:Live:RecheckEvery"] = "00:00:01",
-        };
-        if (strict) settings["Portaqor:Sites:customers:RequireChildPermissionRoles"] = "true";
-        await using var product = await Product.StartAsync(postgres, p =>
-            p.Scope("order").OnRecord("smp_order").Allow(Rule.Baseline()).MaxDecisionAge(Long).MaxRecordAge(Long).RecheckEvery(TimeSpan.FromHours(1)),
-            new ProductOptions { Prepare = Prepare, Settings = settings });
+        await using var product = await StartAsync(strict, Prepare);
         await EchoWorld.IsReadingAsync(product);
         await using var other = await product.StartAnotherAsync();
         await Product.WaitForChangeListenerAsync(product, other);
@@ -74,6 +65,64 @@ public sealed class ChildPermissionTests(PostgresFixture postgres)
             await page.UntilAsync("changed");
             Assert.Equal(_orders[contact].ToString(), Assert.Single(page.Events, frame => frame.Event == "changed").Text("key"));
         }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Ten_tabs_share_one_read_of_fifty_child_rows_and_one_check_on_revocation(bool strict)
+    {
+        var contact = strict ? _member : _senior;
+        Guid[] orders = [];
+        await using var product = await StartAsync(strict, site =>
+        {
+            Prepare(site);
+            var membership = site.Dataverse.Add("smp_membership", new { smp_contactid = contact });
+            orders = [.. Enumerable.Range(0, 50).Select(_ => site.Dataverse.Add("smp_order", new { smp_membershipid = membership }))];
+        });
+        await EchoWorld.IsReadingAsync(product);
+        await using var other = await product.StartAnotherAsync();
+        await Product.WaitForChangeListenerAsync(product, other);
+        var system = EchoWorld.Call(other, new Originator(OriginatorKind.System, Name: "erp"), "customers");
+        var role = strict ? _memberRole : _seniorRole;
+        var requests = product.Dataverse.Requests;
+        requests.Clear();
+
+        using var client = product.Client(contact);
+        var topics = new { scopes = orders.Select(key => new { name = "order", key }).ToArray() };
+        var tabs = await Task.WhenAll(Enumerable.Range(0, 10).Select(_ => PageStream.OpenAsync(client, "customers", topics)));
+        try
+        {
+            await Task.WhenAll(tabs.Select(tab => tab.UntilAsync("ready")));
+            Assert.All(tabs, tab => Assert.Equal("""{"refused":[]}""", tab.Events[0].Data));
+            Assert.Single(requests.For("contact"));
+            Assert.Single(requests.For("smp_order"));
+            requests.Clear();
+
+            product.Site.Website.Unassign(contact, role).Assign(contact, strict ? _seniorRole : _childRole);
+            await system.Access.ClearContactAsync(contact, Token);
+            await Task.WhenAll(tabs.Select(AssertRevokedAsync));
+            Assert.Single(requests.For("contact"));
+            Assert.Empty(requests.For("smp_order"));
+        }
+        finally
+        {
+            foreach (var tab in tabs) await tab.DisposeAsync();
+        }
+    }
+
+    private Task<Product> StartAsync(bool strict, Action<ProductSite> prepare)
+    {
+        var settings = new Dictionary<string, string?>
+        {
+            ["Portaqor:Decisions:MaxAge"] = "00:30:00",
+            ["Portaqor:Live:MaxDecisionAge"] = "00:30:00",
+            ["Portaqor:Live:RecheckEvery"] = "00:00:01",
+        };
+        if (strict) settings["Portaqor:Sites:customers:RequireChildPermissionRoles"] = "true";
+        return Product.StartAsync(postgres, p =>
+            p.Scope("order").OnRecord("smp_order").Allow(Rule.Baseline()).MaxDecisionAge(Long).MaxRecordAge(Long).RecheckEvery(TimeSpan.FromHours(1)),
+            new ProductOptions { Prepare = prepare, Settings = settings });
     }
 
     private void Prepare(ProductSite site)
