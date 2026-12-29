@@ -1,4 +1,5 @@
 using Npgsql;
+using Portaqor.Echo;
 using Portaqor.IntegrationTests.Storage;
 using Portaqor.TestKit;
 
@@ -36,6 +37,11 @@ public sealed class PrivateStateTests(PostgresFixture postgres)
         var state = world.System().State;
         var audience = new LiveAudience(["A"], [ada]);
         await state.SetAsync(name, "a", "one", new Presence("secret"), audience, Token);
+        // Even a row with a null payload transfers the entry name and incurs a visit check for a hidden recipient.
+        var sql = name == "stored" ? SharedState.Read : SharedState.Read.Replace("portaqor.shared_state", "portaqor.ephemeral_state", StringComparison.Ordinal);
+        Assert.Equal(0L, await world.ScalarAsync($"SELECT count(*) FROM ({sql}) rows",
+            Parameters.Text("main"), Parameters.Texts(["customers"]), Parameters.Text(name), Parameters.Text("order/a"),
+            new NpgsqlParameter<bool> { TypedValue = false }, Parameters.Id(third), Parameters.Texts(["a"]), new NpgsqlParameter<bool> { TypedValue = false }));
         await reader.UntilAsync("state");
         Assert.Empty(await world.Call(third, second).State.GetAsync<Presence>(name, "a", Token));
         Assert.Single(await state.GetAsync<Presence>(name, "a", Token));

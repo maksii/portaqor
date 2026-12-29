@@ -23,12 +23,25 @@ internal sealed class SharedState(CallState call, Registrations registrations, C
                        AND p.expires_at > statement_timestamp()))
         """;
 
-    private const string Read = $"""
-        SELECT site, entry_key, CASE WHEN (audience IS NULL AND NOT $8) OR $5 OR ($6::uuid IS NOT NULL AND
-                ((audience->'contacts') ? $6::uuid::text OR (audience->'roles') ?| $7)) THEN value END, xmin::text
+    private const string Accessible = """
+        ((audience IS NULL AND NOT $8) OR $5 OR ($6::uuid IS NOT NULL AND
+                ((audience->'contacts') ? $6::uuid::text OR (audience->'roles') ?| $7)))
+        """;
+
+    private const string AtKey = $"""
           FROM portaqor.shared_state s
          WHERE environment = $1 AND site = ANY ($2) AND name = $3 AND ltrim(scope_key, '!') = $4 AND expires_at > now()
            AND (viewers IS NULL OR NOT {MissingVisit})
+        """;
+
+    // Filter hidden entries before checking their visits or transferring their names. Only an update must
+    // distinguish an absent entry from a denied one, to avoid creating a replacement for a hidden value.
+    internal const string Read = $"""
+        SELECT site, entry_key, value {AtKey} AND {Accessible}
+        """;
+
+    private const string Find = $"""
+        SELECT CASE WHEN {Accessible} THEN value END, xmin::text {AtKey} AND entry_key = $9
         """;
 
     /// <summary>A heartbeat with the same value, owner and audience is silent. Recompute the expiry after a row lock wait.</summary>
@@ -172,7 +185,8 @@ internal sealed class SharedState(CallState call, Registrations registrations, C
     public async Task<IReadOnlyDictionary<string, TValue>> GetAsync<TValue>(string name, ScopeKey key, CancellationToken cancellationToken) where TValue : class
     {
         var state = await OpenAsync(name, key, typeof(TValue), cancellationToken);
-        var found = new List<(string Site, string Entry, TValue Value)>();
+        var entries = new Dictionary<string, TValue>(StringComparer.Ordinal);
+        List<(string Site, string Entry, TValue Value)>? found = state.Sites.Count > 1 ? [] : null;
         var audience = await ReadAccessAsync(state.Definition, cancellationToken);
         try
         {
@@ -185,7 +199,11 @@ internal sealed class SharedState(CallState call, Registrations registrations, C
             command.Parameters.AddRange(audience);
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
             while (await reader.ReadAsync(cancellationToken))
-                if (!reader.IsDBNull(2)) found.Add((reader.GetString(0), reader.GetString(1), JsonSerializer.Deserialize<TValue>(reader.GetFieldValue<byte[]>(2), PortaqorJson.Plain)!));
+            {
+                var value = JsonSerializer.Deserialize<TValue>(reader.GetFieldValue<byte[]>(2), PortaqorJson.Plain)!;
+                if (found is null) entries.Add(reader.GetString(1), value);
+                else found.Add((reader.GetString(0), reader.GetString(1), value));
+            }
         }
         catch (Exception exception) when (DatabaseErrors.TryTranslate(exception, out var translated))
         {
@@ -193,7 +211,7 @@ internal sealed class SharedState(CallState call, Registrations registrations, C
         }
 
         // The same entry can exist on several sites of a system. The first site counts.
-        var entries = new Dictionary<string, TValue>(StringComparer.Ordinal);
+        if (found is null) return entries;
         foreach (var site in state.Sites)
         {
             foreach (var entry in found.Where(entry => entry.Site == site.Name)) entries.TryAdd(entry.Entry, entry.Value);
@@ -381,7 +399,7 @@ internal sealed class SharedState(CallState call, Registrations registrations, C
         {
             using var measurement = call.Timings.Measure(CallPart.Database);
             await using var connection = await database.OpenAsync(cancellationToken);
-            await using var command = new NpgsqlCommand(state.Sql(Read + " AND entry_key = $9"), connection)
+            await using var command = new NpgsqlCommand(state.Sql(Find), connection)
             {
                 Parameters =
                 {
@@ -392,8 +410,8 @@ internal sealed class SharedState(CallState call, Registrations registrations, C
             command.Parameters.Add(Parameters.Text(entry));
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
             if (!await reader.ReadAsync(cancellationToken)) return null;
-            if (reader.IsDBNull(2)) throw new PortaqorException(ErrorCode.Denied, "This contact cannot update the entry.");
-            return new Previous(reader.GetFieldValue<byte[]>(2), reader.GetString(3));
+            if (reader.IsDBNull(0)) throw new PortaqorException(ErrorCode.Denied, "This contact cannot update the entry.");
+            return new Previous(reader.GetFieldValue<byte[]>(0), reader.GetString(1));
         }
         catch (Exception exception) when (DatabaseErrors.TryTranslate(exception, out var translated))
         {
