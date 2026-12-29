@@ -82,24 +82,25 @@ internal sealed partial class LiveStreams
 
     /// <summary>Coalesce polling tabs on this instance. Never retain a client-issued tab ID or count ad hoc event reads.</summary>
     /// <remarks><c>page</c>: For details, which belong to one tab. Passed on to the database and not kept, too.</remarks>
-    public Task? PollPresence(
+    /// <returns>Completes when the update is published, or immediately if the poll changed nothing.</returns>
+    public Task PollPresence(
         CallState call, IReadOnlyDictionary<Question, TopicAnswer> answers, long askedAt, DateTimeOffset? expiresAt, bool isHidden = false, Guid? page = null)
     {
-        if (call.Originator.ContactId is not { } contact) return null;
+        if (call.Originator.ContactId is not { } contact) return Task.CompletedTask;
         var site = call.Site;
         lock (_lock)
         {
-            if (_isStopping || _state is null) return null;
+            if (_isStopping || _state is null) return Task.CompletedTask;
             var now = time.GetTimestamp();
             var until = askedAt + Ticks(isHidden ? HiddenPollLifetime : PollLifetime);
             var expiry = until;
             if (expiresAt is { } end) until = Math.Min(until, now + Ticks(end - time.GetUtcNow()));
-            if (until <= now) return null;
+            if (until <= now) return Task.CompletedTask;
             var polls = PollsFor((site, contact), answers);
-            if (polls is null) return null;
+            if (polls is null) return Task.CompletedTask;
             var window = new PollWindow(askedAt, now, until, expiry, isHidden);
             var changed = UpdatePolls(site, contact, polls, answers, window, page);
-            if (changed is null) return null;
+            if (changed is null) return Task.CompletedTask;
             var receiver = _receivers.GetValueOrDefault((site, OriginatorText.Of(call))) ?? new Receiver(site, call.Originator, null);
             PresenceChanged(receiver, current: changed);
             return _saved.Task;
