@@ -74,10 +74,20 @@ internal sealed class ShownJobs(IDatabase database, IChangeSignal signal, Regist
         await _places.WaitAsync(cancellationToken);
         try
         {
+            string[] addresses = topics as string[] ?? [.. topics];
+            var records = new Guid[addresses.Length];
+            Span<Range> fields = stackalloc Range[6];
+            for (var i = 0; i < addresses.Length; i++)
+            {
+                var address = addresses[i].AsSpan();
+                var parts = fields[..address.Split(fields, '/')];
+                records[i] = Guid.Parse(address[parts[4]]);
+            }
+
             var rows = await database.QueryAsync(
                 List,
                 [
-                    new NpgsqlParameter<string[]> { TypedValue = [.. topics] }, new NpgsqlParameter<Guid[]> { TypedValue = [.. topics.Select(topic => Guid.Parse(topic.Split('/')[4]))] },
+                    new NpgsqlParameter<string[]> { TypedValue = addresses }, new NpgsqlParameter<Guid[]> { TypedValue = records },
                     DbValue.Of(Most),
                 ],
                 reader => (Topic: reader.GetString(0), Job: new ShownJob(

@@ -22,17 +22,31 @@ internal sealed class Frame : StreamItem
     /// <summary>The payload of a job holds its progress data one level deeper than the application wrote it.</summary>
     private static readonly JsonDocumentOptions Payload = new() { MaxDepth = PortaqorJson.Plain.MaxDepth + 1 };
 
+    // Serialization is synchronous. Keep a small cleared buffer per writer thread and copy only the finished frame to the queue.
+    [ThreadStatic]
+    private static ArrayBufferWriter<byte>? _scratch;
+
     private readonly byte[] _bytes;
     private readonly int _name;
     private readonly int _data;
 
     private Frame(string? id, string name, ReadOnlySpan<byte> data, EventPosition? position)
     {
-        var line = id is null ? "" : $"id: {id}\n";
-        var start = Encoding.UTF8.GetBytes($"{line}event: {name}\ndata: ");
-        _name = line.Length;
-        _data = start.Length;
-        _bytes = [.. start, .. data, (byte)'\n', (byte)'\n'];
+        _name = id is null ? 0 : "id: \n"u8.Length + Encoding.UTF8.GetByteCount(id);
+        _data = _name + "event: \ndata: "u8.Length + Encoding.UTF8.GetByteCount(name);
+        _bytes = new byte[_data + data.Length + 2];
+        if (id is not null)
+        {
+            "id: "u8.CopyTo(_bytes);
+            Encoding.UTF8.GetBytes(id, _bytes.AsSpan("id: "u8.Length));
+            _bytes[_name - 1] = (byte)'\n';
+        }
+
+        "event: "u8.CopyTo(_bytes.AsSpan(_name));
+        Encoding.UTF8.GetBytes(name, _bytes.AsSpan(_name + "event: "u8.Length));
+        "\ndata: "u8.CopyTo(_bytes.AsSpan(_data - "\ndata: "u8.Length));
+        data.CopyTo(_bytes.AsSpan(_data));
+        "\n\n"u8.CopyTo(_bytes.AsSpan(_bytes.Length - 2));
         (Id, Name, Position) = (id, name, position);
     }
 
@@ -85,7 +99,7 @@ internal sealed class Frame : StreamItem
     /// </summary>
     public static Frame Lists(IReadOnlyCollection<string> topics, ILookup<string, Traverse.ShownJob> jobs)
     {
-        var data = new ArrayBufferWriter<byte>(256);
+        var data = TakeBuffer();
         using (var json = new Utf8JsonWriter(data))
         {
             json.WriteStartObject();
@@ -94,7 +108,9 @@ internal sealed class Frame : StreamItem
             json.WriteEndObject();
         }
 
-        return new Frame(null, EventKinds.Shown, data.WrittenSpan, null);
+        var frame = new Frame(null, EventKinds.Shown, data.WrittenSpan, null);
+        ReturnBuffer(data);
+        return frame;
     }
 
     public static void WriteLists(Utf8JsonWriter json, IReadOnlyCollection<string> topics, ILookup<string, Traverse.ShownJob> jobs)
@@ -108,10 +124,11 @@ internal sealed class Frame : StreamItem
             WriteScope(json, topic, fields);
             json.WriteString("type", topic.AsSpan(fields[5]));
             json.WriteStartArray("jobs");
+            var withStarter = IsWithStarter(topic, fields);
             foreach (var job in jobs[topic])
             {
                 json.WriteStartObject();
-                WriteShown(json, job.Id, job.State, job.Revision, job.Percent, IsWithStarter(topic, fields) ? job.StartedBy : null);
+                WriteShown(json, job.Id, job.State, job.Revision, job.Percent, withStarter ? job.StartedBy : null);
                 json.WriteEndObject();
             }
 
@@ -133,7 +150,7 @@ internal sealed class Frame : StreamItem
     {
         try
         {
-            var data = new ArrayBufferWriter<byte>(256);
+            var data = TakeBuffer();
             using (var json = new Utf8JsonWriter(data))
             {
                 json.WriteStartObject();
@@ -147,7 +164,9 @@ internal sealed class Frame : StreamItem
                 EventKinds.Others or EventKinds.Self or EventKinds.Audience => EventKinds.Message,
                 _ => stored.Kind,
             };
-            return new Frame(stored.Position.ToText(mark), name, data.WrittenSpan, stored.Position) { Recipients = stored.Audience?.Recipients, Check = stored.Check };
+            var frame = new Frame(stored.Position.ToText(mark), name, data.WrittenSpan, stored.Position) { Recipients = stored.Audience?.Recipients, Check = stored.Check };
+            ReturnBuffer(data);
+            return frame;
         }
         catch (Exception exception)
         {
@@ -158,6 +177,20 @@ internal sealed class Frame : StreamItem
                 topic is [_, _, "contact", var contact] ? $"contact:{contact}" : "-", redactor.Describe(exception));
             return null;
         }
+    }
+
+    private static ArrayBufferWriter<byte> TakeBuffer()
+    {
+        var buffer = _scratch;
+        _scratch = null;
+        return buffer ?? new ArrayBufferWriter<byte>(256);
+    }
+
+    private static void ReturnBuffer(ArrayBufferWriter<byte> buffer)
+    {
+        if (buffer.Capacity > 16 * 1024) return;
+        buffer.Clear();
+        _scratch = buffer;
     }
 
     /// <summary>Only the fields that are documented. A topic has the form <c>environment/site/kind/key</c>, see <see cref="Topics"/>.</summary>
@@ -220,7 +253,7 @@ internal sealed class Frame : StreamItem
                 json.WriteString("type", stored.Subject);
                 if (fields.Length == 5) WriteScope(json, topic, fields);
                 json.WritePropertyName("data");
-                json.WriteRawValue(audience.Data.GetRawText(), skipInputValidation: true);
+                json.WriteRawValue(JsonMarshal.GetRawUtf8Value(audience.Data), skipInputValidation: true);
                 return true;
             case EventKinds.Self:
             case EventKinds.Others:
@@ -258,12 +291,13 @@ internal sealed class Frame : StreamItem
         var isOmitted = job.TryGetProperty("dataOmitted", out var mark) && mark.ValueKind is JsonValueKind.True;
         if (!isOmitted && job.TryGetProperty("data", out var data) && data.ValueKind is not JsonValueKind.Null)
         {
-            var text = WithoutSpaces(JsonMarshal.GetRawUtf8Value(data));
-            isOmitted = text.Length > LargestProgress;
+            Span<byte> compact = stackalloc byte[LargestProgress];
+            var length = WithoutSpaces(JsonMarshal.GetRawUtf8Value(data), compact);
+            isOmitted = length > LargestProgress;
             if (!isOmitted)
             {
                 json.WritePropertyName("data");
-                json.WriteRawValue(text, skipInputValidation: true);
+                json.WriteRawValue(compact[..length], skipInputValidation: true);
             }
         }
 
@@ -276,18 +310,20 @@ internal sealed class Frame : StreamItem
     }
 
     /// <summary>PostgreSQL writes a space after each colon and comma. The limit counts the JSON as the application knows it.</summary>
-    private static ReadOnlySpan<byte> WithoutSpaces(ReadOnlySpan<byte> json)
+    private static int WithoutSpaces(ReadOnlySpan<byte> json, Span<byte> kept)
     {
-        var (kept, length, inString) = (new byte[json.Length], 0, false);
-        for (var i = 0; i < json.Length; i++)
+        var (length, inString, escaped) = (0, false, false);
+        foreach (var b in json)
         {
-            if (json[i] == '"') inString = !inString;
-            else if (json[i] == '\\' && i + 1 < json.Length) kept[length++] = json[i++];
-            else if (!inString && json[i] is (byte)' ' or (byte)'\n' or (byte)'\r' or (byte)'\t') continue;
-            kept[length++] = json[i];
+            if (escaped) escaped = false;
+            else if (b == '\\') escaped = true;
+            else if (b == '"') inString = !inString;
+            else if (!inString && b is (byte)' ' or (byte)'\n' or (byte)'\r' or (byte)'\t') continue;
+            if (length == kept.Length) return length + 1;
+            kept[length++] = b;
         }
 
-        return kept.AsSpan(0, length);
+        return length;
     }
 
     private static void Copy(Utf8JsonWriter json, JsonElement from, string name)

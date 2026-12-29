@@ -120,13 +120,14 @@ public sealed class MessageTests(PostgresFixture postgres)
     {
         await using var world = await EchoWorld.StartAsync(postgres, register: Register);
         var second = await world.AddInstanceAsync();
-        var store = second.Services.GetRequiredService<EventStore>();
+        var database = new CountOpens(second.Services.GetRequiredService<IDatabase>());
+        using var store = new EventStore(database);
         var streams = second.Services.GetRequiredService<LiveStreams>();
         var before = streams.State!;
         var sender = world.Call(_sender);
         var reader = world.Call(_other, second);
         var id = await sender.Live.SendToContactAsync("plain", _other, new Hint("gone"), Token);
-        await sender.Live.SendToContactAsync("plain", _other, new Hint("kept"), Token);
+        var kept = await sender.Live.SendToContactAsync("plain", _other, new Hint("kept"), Token);
         await Eventually.TrueAsync(async () => (await store.ReadAsync(before.Position, Token)).Events.Count >= 2);
 
         var http = new DefaultHttpContext();
@@ -139,19 +140,31 @@ public sealed class MessageTests(PostgresFixture postgres)
             : read;
         Assert.NotNull(pending);
         Assert.Equal(2, pending.Count(e => e.Subject == "plain"));
+        Frame? last = null;
         foreach (var stored in pending.Where(e => e.Subject == "plain"))
         {
             var frame = Frame.Of(stored, before.Mark, NullLogger.Instance, second.Services.GetRequiredService<IRedactor>());
             Assert.NotNull(frame);
             Assert.True(stream.TryAdd(frame));
+            last = frame;
         }
 
+        // Rechecking the same frame after a replay wait must observe a later withdrawal.
+        Assert.NotNull(last);
+        Assert.True(stream.TryAdd(new CatchUp
+        {
+            Mark = before.Mark, From = before.Position, To = read[^1].Position, Topics = [read[^1].Topic], Safe = null, IsFirst = false,
+        }));
+        Assert.True(stream.TryAdd(last));
         Assert.True(stream.TryEnd(Frame.EndOfTime));
         await sender.Live.WithdrawAsync(id, Token);
-        await stream.RunAsync([], (_, _) => Task.CompletedTask, Token);
+        var beforeDrain = database.Count;
+        await stream.RunAsync([], (_, _) => sender.Live.WithdrawAsync(kept, Token), Token);
+        Assert.Equal(2, database.Count - beforeDrain);
         var text = Encoding.UTF8.GetString(output.ToArray());
         Assert.DoesNotContain("gone", text, StringComparison.Ordinal);
         Assert.Contains("kept", text, StringComparison.Ordinal);
+        Assert.Single(text.Split('\n'), line => line.Contains("kept", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -268,5 +281,24 @@ public sealed class MessageTests(PostgresFixture postgres)
         var poll = (await world.AskAsync(_other, _topics, after: before, on: second)).Body;
         Assert.Equal(["message", "changed"], poll.GetProperty("events").EnumerateArray().Select(e => e.GetProperty("event").GetString()));
         Assert.DoesNotContain("gone", poll.GetRawText(), StringComparison.Ordinal);
+    }
+
+    private sealed class CountOpens(IDatabase database) : IDatabase
+    {
+        private int _count;
+
+        public int Count => Volatile.Read(ref _count);
+
+        public NpgsqlDataSource Source => database.Source;
+
+        public NpgsqlDataSource Unprepared => database.Unprepared;
+
+        public bool IsAvailable => database.IsAvailable;
+
+        public ValueTask<NpgsqlConnection> OpenAsync(CancellationToken cancellationToken)
+        {
+            Interlocked.Increment(ref _count);
+            return database.OpenAsync(cancellationToken);
+        }
     }
 }
