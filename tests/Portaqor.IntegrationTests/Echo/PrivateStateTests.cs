@@ -324,10 +324,10 @@ public sealed class PrivateStateTests(PostgresFixture postgres)
         Assert.Single(await state.GetAsync<Presence>("note", "a", Token));
 
         // BusyBox grep stops at embedded zeroes. Split binary pages there before looking for the marker.
-        Task<string> FindAsync(string text) => server.RunAsync("sh", "-c", $$"""
+        Task<string> FindAsync(string text) => server.RunWithEnvironmentAsync(new Dictionary<string, string> { ["MARK"] = text }, "sh", "-c", """
             for path in /tmp/default.sql /tmp/excluded.sql /tmp/backup/base/ /tmp/backup/pg_wal/ "$PGDATA/pg_wal/"
             do
-                if find "$path" -type f -exec cat {} + | tr -s '\000' '\n' | grep -qF '{{text}}'; then echo "$path"; fi
+                if find "$path" -type f -exec cat {} + | tr -s '\000' '\n' | grep -qF "$MARK"; then echo "$path"; fi
             done
             """);
     }

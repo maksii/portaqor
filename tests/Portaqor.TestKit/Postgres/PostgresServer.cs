@@ -1,7 +1,9 @@
 using System.Diagnostics;
 using System.Globalization;
 using Docker.DotNet;
+using Docker.DotNet.Models;
 using DotNet.Testcontainers.Builders;
+using DotNet.Testcontainers.Configurations;
 using Npgsql;
 using Testcontainers.PostgreSql;
 
@@ -18,13 +20,15 @@ public sealed class PostgresServer : IAsyncDisposable
     private readonly PostgreSqlContainer _container;
     private readonly string _password;
     private readonly Dictionary<string, Lazy<Task<string>>> _templates = [];
+    private readonly bool _shared;
     private int _databases;
     private bool _isReady;
 
-    private PostgresServer(PostgreSqlContainer container, string name, string password, int port)
+    private PostgresServer(PostgreSqlContainer container, string name, string password, int port, bool shared)
     {
         _container = container;
         Name = name;
+        _shared = shared;
         _password = password;
         Port = port;
     }
@@ -96,7 +100,7 @@ public sealed class PostgresServer : IAsyncDisposable
         if (diskMegabytes is { } size) builder = builder.WithCreateParameterModifier(parameters => (parameters.HostConfig!.Tmpfs ??= new Dictionary<string, string>())[data] = $"size={size}m");
         // Use the image's disposable volume for a shared suite, also on Linux. A default tmpfs can fill half the runner's RAM.
         else if (!shared && !durable && !OperatingSystem.IsMacOS()) builder = builder.WithTmpfsMount(data);
-        var server = new PostgresServer(builder.Build(), container, password, port);
+        var server = new PostgresServer(builder.Build(), container, password, port, shared);
         try
         {
             await server._container.StartAsync();
@@ -227,9 +231,36 @@ public sealed class PostgresServer : IAsyncDisposable
     /// <summary>Runs a program in the container, for example <c>pg_dump</c>, and returns its output. Fails when it fails.</summary>
     public async Task<string> RunAsync(params string[] command)
     {
+        // Testcontainers logs every argument before execution.
+        if (command.Any(value => value.Contains("password", StringComparison.OrdinalIgnoreCase)))
+            throw new ArgumentException("Pass passwords through RunWithEnvironmentAsync.", nameof(command));
         var result = await _container.ExecAsync(command);
         return result.ExitCode == 0 ? result.Stdout : throw new InvalidOperationException($"{command[0]} ended with {result.ExitCode}: {result.Stderr}");
     }
+
+    /// <summary>Passes sensitive values directly in the Docker exec environment. A failed program may echo them, so keep its output private.</summary>
+    public async Task<string> RunWithEnvironmentAsync(IReadOnlyDictionary<string, string> environment, params string[] command)
+    {
+        using var client = DockerClient().Build();
+        var process = await client.Exec.CreateContainerExecAsync(_container.Id, new ContainerExecCreateParameters
+        {
+            Cmd = command, Env = [.. environment.Select(pair => $"{pair.Key}={pair.Value}")], AttachStdout = true, AttachStderr = true,
+        });
+        using var stream = await client.Exec.StartContainerExecAsync(process.ID, new ContainerExecStartParameters());
+        var (output, _) = await stream.ReadOutputToEndAsync(CancellationToken.None);
+        var status = await client.Exec.InspectContainerExecAsync(process.ID);
+        return status.ExitCode == 0 ? output : throw new InvalidOperationException($"Container command ended with {status.ExitCode}.");
+    }
+
+    /// <summary>Creates a login with a password that psql hashes locally before sending it to the server.</summary>
+    public Task CreateLoginAsync(string role, string password) =>
+        RunWithEnvironmentAsync(new Dictionary<string, string> { ["LOGIN_ROLE"] = role, ["LOGIN_PASSWORD"] = password }, "sh", "-ec", """
+            psql -U postgres -v ON_ERROR_STOP=1 <<'SQL'
+            \getenv role LOGIN_ROLE
+            CREATE ROLE :"role" LOGIN;
+            SQL
+            printf '%s\n%s\n' "$LOGIN_PASSWORD" "$LOGIN_PASSWORD" | psql -U postgres -v ON_ERROR_STOP=1 -c "\\password \"$LOGIN_ROLE\""
+            """);
 
     /// <summary>Everything the server logged.</summary>
     public async Task<string> LogsAsync()
@@ -256,6 +287,13 @@ public sealed class PostgresServer : IAsyncDisposable
     // After a crash it first writes again what was lost, which takes a while on a busy disk.
     private Task WaitUntilReadyAsync() => Eventually.PassesAsync(() => ExecuteAsync("select 1"), TimeSpan.FromMinutes(3));
 
+    private static DockerClientBuilder DockerClient() =>
+        TestcontainersSettings.OS.DockerEndpointAuthConfig.GetDockerClientBuilder(Guid.Empty);
+
+    // Docker deletes the anonymous volume in the same request as the container. Hundreds of database copies can take
+    // longer than the shared Testcontainers client's 100 seconds. Keep the extra time local to this one request.
+    internal static DockerClientBuilder SharedCleanupClient() => DockerClient().WithTimeout(TimeSpan.FromMinutes(5));
+
     private static async Task DockerAsync(params string[] arguments)
     {
         var result = await Process.RunAndCaptureTextAsync("docker", arguments);
@@ -268,9 +306,20 @@ public sealed class PostgresServer : IAsyncDisposable
     /// </summary>
     public async ValueTask DisposeAsync()
     {
-        // A container that never started has no log to read.
-        var log = _isReady ? await LogsAsync() : "";
-        await _container.DisposeAsync();
-        Leaks.AssertNone("PostgreSQL log", log, Leaks.Secrets);
+        await using var container = _container;
+        if (!_isReady) return;
+        _isReady = false;
+        try
+        {
+            Leaks.AssertNone("PostgreSQL log", await LogsAsync(), Leaks.Secrets);
+        }
+        finally
+        {
+            if (_shared)
+            {
+                using var client = SharedCleanupClient().Build();
+                await client.Containers.RemoveContainerAsync(container.Id, new ContainerRemoveParameters { Force = true, RemoveVolumes = true });
+            }
+        }
     }
 }
