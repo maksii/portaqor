@@ -1,7 +1,7 @@
 import { asRecord, asText, codeOf, isPassing, parseRecord, PortaqorError, report } from './errors.ts';
 import { isFinal, isJobState } from './job.ts';
-import { pause } from './pace.ts';
-import { EventParser } from './sse.ts';
+import { jitter, pause } from './pace.ts';
+import { EventParser, type StreamEvent } from './sse.ts';
 import { now, onAbort, orAborted, since, sleep, sleepUntil, times, touch, type Moment } from './time.ts';
 import { encodeInput } from './transport.ts';
 import type { ClientOptions, FollowHandlers, Following, JobState, LiveMode, RefusedTopic, Scope, ShownJob } from './types.ts';
@@ -46,6 +46,31 @@ class Lost {
 }
 
 type Progress = Pick<JobState, 'state' | 'version' | 'type' | 'can'>;
+
+interface JobRead {
+  stop: AbortController;
+  again: boolean;
+}
+
+interface Attempts {
+  lost: number;
+  silent: number;
+  pollingSince?: Moment | undefined;
+}
+
+interface NextAttempt {
+  delay: number;
+  broken?: boolean;
+  cause?: PortaqorError;
+  switching?: boolean;
+}
+
+interface StreamState {
+  asked: Asked;
+  first: boolean;
+  resetEarly: boolean;
+  behind?: ReturnType<typeof setInterval> | undefined;
+}
 
 interface Follower {
   handlers: FollowHandlers;
@@ -101,7 +126,7 @@ export class Live {
   readonly #byTopic = new Map<string, Set<Follower>>();
   /** Survives suspension, so a late subscriber never sees a state older than one the page already knows. */
   readonly #versions = new Map<string, number>();
-  readonly #reading = new Map<string, { stop: AbortController; again: boolean }>();
+  readonly #reading = new Map<string, JobRead>();
   /** Everything that belongs to the current connection or wait. Aborting it starts the next round at once. */
   #round = new AbortController();
   #running = false;
@@ -161,7 +186,10 @@ export class Live {
     this.#followers.add(follower);
     for (const topic of topicsOf(follower)) {
       let group = this.#byTopic.get(topic);
-      if (!group) this.#byTopic.set(topic, group = new Set());
+      if (!group) {
+        group = new Set();
+        this.#byTopic.set(topic, group);
+      }
       group.add(follower);
     }
     if (!this.#running) {
@@ -205,19 +233,7 @@ export class Live {
           const scopes = changes.map(({ scope, json, age }) => ({ ...scope, details: JSON.parse(json) as unknown, age }));
           await this.#host.sendPresence(JSON.stringify({ page: this.#page, scopes }), signal);
         } catch (error) {
-          if (signal.aborted) {
-            // Lets the round end. The next connection sends it.
-            await new Promise(resolve => setTimeout(resolve));
-            continue;
-          }
-          const code = codeOf(error);
-          if (code !== 'invalid' && code !== 'denied') {
-            // Only a gap in the connection explains it, or a server that is behind.
-            await sleep(times.poll, signal).catch(() => undefined);
-            continue;
-          }
-          // The same value would be refused again.
-          report(error);
+          if (await retryPresence(error, signal)) continue;
         }
         for (const { id, json } of changes) told.set(id, json);
       }
@@ -231,10 +247,7 @@ export class Live {
     const changes: Said[] = [];
     for (const [id, group] of this.#byTopic) {
       if (!this.#reached?.has(id)) continue;
-      let newest: Follower['details'];
-      for (const { details } of group) {
-        if (details && details.json !== 'null' && (!newest || details.order > newest.order)) newest = details;
-      }
+      const newest = newestDetails(group);
       // When the last editor closes, clear its details for the remaining readers.
       const json = newest?.json ?? 'null';
       if (json === (this.#told.get(id) ?? 'null')) continue;
@@ -344,103 +357,111 @@ export class Live {
   async #run(): Promise<void> {
     this.#running = true;
     this.#position = null;
-    const { liveTransport, pollInterval, hiddenPollInterval } = this.#policy;
-    let lost = 0;
-    let silent = 0;
-    let pollingSince: Moment | undefined;
+    const attempts: Attempts = { lost: 0, silent: 0 };
     // Several calls of `follow` in one piece of page code share the first request.
     await Promise.resolve();
 
     while (this.#followers.size > 0) {
       this.#round = new AbortController();
       const { signal } = this.#round;
-      let opened: Moment | undefined;
-      let delay: number;
-      let broken = true;
-      let cause: PortaqorError | undefined;
-      let switching = false;
+      let next: NextAttempt | undefined;
       try {
-        if (this.#away()) {
-          await this.#rest(signal);
-        }
-        if (liveTransport === 'poll') pollingSince ??= now();
-        else if (pollingSince && since(pollingSince) >= times.streamAgain) {
-          pollingSince = undefined;
-          silent = 0;
-        }
-        await orAborted(this.#host.prepare(signal), signal);
-        opened = now();
-        if (pollingSince) {
-          const short = await this.#poll(signal);
-          lost = 0;
-          const visible = pollInterval ?? times.poll;
-          const hidden = hiddenPollInterval ?? times.hidden;
-          delay = !this.#host.hidden() ? visible : short ? Math.max(visible, Math.min(hidden, times.hiddenRenew) - since(opened)) : hidden;
-          broken = false;
-        } else {
-          const reason = await this.#stream(signal);
-          silent = 0;
-          lost = since(opened) >= times.healthy ? 0 : lost + 1;
-          broken = reason !== 'time';
-          delay = broken || lost > 0 ? pause(lost) : Math.random() * times.retry;
-        }
-      } catch (error) {
-        if (signal.aborted) {
-          continue;
-        }
-        if (error instanceof Lost) {
-          silent = error.reason === 'closed' ? 0 : silent + 1;
-          if (liveTransport !== 'stream' && (error.reason === 'held' || silent >= 2)) {
-            pollingSince = now();
-            continue;
-          }
-          lost = since(opened!) >= times.healthy ? 0 : lost + 1;
-          // Others may see this page as gone when it is away for longer than a second.
-          delay = lost || ![...this.#followers].some(({ handlers }) => handlers.onPresence) ? pause(lost) : Math.random() * times.presence;
-          cause = new PortaqorError('network');
-        } else if (codeOf(error) === 'idle') {
-          // Waits for the user, who wakes this loop up.
-          await this.#rest(signal).catch(() => undefined);
-          continue;
-        } else if (isPassing(error)) {
-          cause = error;
-          if (error.retryAfter) this.#host.defer(error.retryAfter);
-          if (liveTransport !== 'stream' && opened && error.code === 'limited') {
-            // Too many streams of this user. Questions do not need one, so for a new page this is no outage yet.
-            switching = !pollingSince;
-            pollingSince ??= now();
-            delay = pollInterval ?? times.poll;
-          } else {
-            // When not even a question is answered, no proxy holds streams back. Try one again.
-            pollingSince = undefined;
-            delay = pause(++lost);
-          }
-        } else {
-          this.end(error instanceof PortaqorError ? error : new PortaqorError('failed', String(error)));
-          // The page may have followed again from its `onEnd`. That follower gets its own request, after the pause
-          // that `prepare` keeps: following cuts the sleep below short.
-          this.#position = null;
-          // Nothing has failed yet for that follower.
-          this.#mode = 'connecting';
-          this.#outage = undefined;
-          broken = false;
-          delay = 0;
-        }
-        // Only a lost connection misses nothing: the next one goes on at its position.
-        if (!this.#open && broken && !switching) this.#outage = cause;
+        next = await this.#connect(attempts, signal);
       } finally {
         this.#carried = undefined;
         this.#open = false;
-        if (!pollingSince) this.#reached = undefined;
+        if (!attempts.pollingSince) this.#reached = undefined;
       }
-      if (broken) {
-        this.#setMode('connecting', cause, switching);
-      }
-      await sleep(delay, signal).catch(() => undefined);
+      if (!next) continue;
+      if (next.broken) this.#setMode('connecting', next.cause, next.switching);
+      await sleep(next.delay, signal).catch(() => undefined);
     }
     this.#running = false;
     this.#mode = 'connecting';
     this.#outage = undefined;
+  }
+
+  async #connect(attempts: Attempts, signal: AbortSignal): Promise<NextAttempt | undefined> {
+    let opened: Moment | undefined;
+    try {
+      if (this.#away()) await this.#rest(signal);
+      this.#chooseTransport(attempts);
+      await orAborted(this.#host.prepare(signal), signal);
+      opened = now();
+      if (attempts.pollingSince) {
+        const short = await this.#poll(signal);
+        attempts.lost = 0;
+        return { delay: this.#pollDelay(short, opened) };
+      }
+
+      const reason = await this.#stream(signal);
+      attempts.silent = 0;
+      const lost = recordEnd(attempts, opened);
+      const broken = reason !== 'time';
+      return { broken, delay: broken || lost > 0 ? pause(lost) : jitter(times.retry) };
+    } catch (error) {
+      if (signal.aborted) return;
+      if (codeOf(error) === 'idle') {
+        // Wait for the user to wake this loop up.
+        await this.#rest(signal).catch(() => undefined);
+        return;
+      }
+      const next = this.#recover(attempts, opened, error);
+      // A lost connection continues at its position. A failure before opening needs a fresh read.
+      if (!this.#open && next?.broken && !next.switching) this.#outage = next.cause;
+      return next;
+    }
+  }
+
+  #chooseTransport(attempts: Attempts): void {
+    if (this.#policy.liveTransport === 'poll') attempts.pollingSince ??= now();
+    else if (attempts.pollingSince && since(attempts.pollingSince) >= times.streamAgain) {
+      attempts.pollingSince = undefined;
+      attempts.silent = 0;
+    }
+  }
+
+  #pollDelay(short: boolean, opened: Moment): number {
+    const visible = this.#policy.pollInterval ?? times.poll;
+    if (!this.#host.hidden()) return visible;
+    const hidden = this.#policy.hiddenPollInterval ?? times.hidden;
+    return short ? Math.max(visible, Math.min(hidden, times.hiddenRenew) - since(opened)) : hidden;
+  }
+
+  #recover(attempts: Attempts, opened: Moment | undefined, error: unknown): NextAttempt | undefined {
+    if (error instanceof Lost) return this.#lost(attempts, opened!, error);
+    if (isPassing(error)) {
+      if (error.retryAfter) this.#host.defer(error.retryAfter);
+      if (this.#policy.liveTransport !== 'stream' && opened && error.code === 'limited') {
+        // Too many streams of this user. Questions do not need one, so for a new page this is no outage yet.
+        const switching = !attempts.pollingSince;
+        attempts.pollingSince ??= now();
+        return { broken: true, cause: error, switching, delay: this.#policy.pollInterval ?? times.poll };
+      }
+      // When not even a question is answered, no proxy holds streams back. Try one again.
+      attempts.pollingSince = undefined;
+      attempts.lost++;
+      return { broken: true, cause: error, delay: pause(attempts.lost) };
+    }
+    this.end(error instanceof PortaqorError ? error : new PortaqorError('failed', String(error)));
+    // A follower added from onEnd gets its own request after the pause that prepare keeps.
+    this.#position = null;
+    this.#mode = 'connecting';
+    this.#outage = undefined;
+    return { delay: 0 };
+  }
+
+  #lost(attempts: Attempts, opened: Moment, error: Lost): NextAttempt | undefined {
+    attempts.silent = error.reason === 'closed' ? 0 : attempts.silent + 1;
+    if (this.#policy.liveTransport !== 'stream' && (error.reason === 'held' || attempts.silent >= 2)) {
+      attempts.pollingSince = now();
+      return;
+    }
+    const lost = recordEnd(attempts, opened);
+    // Others may see this page as gone when it is away for longer than a second.
+    const hasPresence = !lost && [...this.#followers].some(({ handlers }) => handlers.onPresence);
+    const delay = hasPresence ? jitter(times.presence) : pause(lost);
+    return { broken: true, cause: new PortaqorError('network'), delay };
   }
 
   /** Waits until the round is aborted. */
@@ -467,10 +488,8 @@ export class Live {
   async #stream(signal: AbortSignal): Promise<unknown> {
     const asked = this.#ask();
     const started = now();
-    const first = this.#position === null;
+    const state: StreamState = { asked, first: this.#position === null, resetEarly: false };
     const watch = new AbortController();
-    let resetEarly = false;
-    let behind: ReturnType<typeof setInterval> | undefined;
     let timer = setTimeout(() => watch.abort(new Lost('held')), times.ready);
     // At most one timer for the entire silence window, regardless of the incoming frame rate.
     let checking = false;
@@ -498,51 +517,9 @@ export class Live {
           throw new Lost('closed');
         }
         this.#received(this.#open ? this.#heard : started);
-        for (const event of parser.push(decoder.decode(value, { stream: true }))) {
-          signal.throwIfAborted();
-          const data = parseRecord(event.data);
-          if (event.event === 'end') {
-            return data['reason'];
-          }
-          if (event.event === 'ready') {
-            // A ready after a delay asks the page to read again. A replay checkpoint only moves the position.
-            const opening = !this.#open;
-            const readAgain = behind !== undefined || (opening && (first || !!this.#outage));
-            clearInterval(behind);
-            behind = undefined;
-            this.#opened(asked, data, 'live', opening);
-            this.#announce(resetEarly, readAgain, opening);
-            resetEarly = false;
-            if (opening) {
-              this.#renewing = data['shown'] === true;
-              // Also after a server that does not know shown jobs: nobody would tell the end of the old ones.
-              if (!this.#renewing) this.#showLists([], true);
-            }
-          } else if (event.event === 'reset') {
-            if (data['reason'] === 'position') {
-              this.#position = null;
-            }
-            // The server may have lost what it knew.
-            this.#told = new Map();
-            if (!this.#open) {
-              // Changes between this event and `ready` would be missed if the page read its state now.
-              resetEarly = true;
-            } else {
-              this.#announce(true, false);
-              void this.#tellPresence();
-              if (data['reason'] === 'delayed') {
-                clearInterval(behind);
-                behind = setInterval(() => this.#announce(true, false), times.poll);
-              }
-            }
-          } else {
-            this.#deliver(event.event, data);
-          }
-          signal.throwIfAborted();
-          if (event.id !== undefined) {
-            this.#position = event.id;
-          }
-        }
+        const events = parser.push(decoder.decode(value, { stream: true }));
+        const end = this.#events(state, events, signal);
+        if (end) return end['reason'];
         // Signals before `ready` do not extend the wait for it: a proxy may let only the first bytes through.
         if (this.#open && !checking) {
           checking = true;
@@ -552,15 +529,62 @@ export class Live {
       }
     } catch (error) {
       signal.throwIfAborted();
-      if (watch.signal.aborted) {
-        throw watch.signal.reason;
-      }
-      throw error instanceof Lost || error instanceof PortaqorError ? error : new Lost('closed');
+      watch.signal.throwIfAborted();
+      throw streamError(error);
     } finally {
       clearTimeout(timer);
-      clearInterval(behind);
+      clearInterval(state.behind);
       // Closes the connection, so that it does not count against the user's limit.
       watch.abort();
+    }
+  }
+
+  #events(state: StreamState, events: StreamEvent[], signal: AbortSignal): Record<string, unknown> | undefined {
+    for (const event of events) {
+      signal.throwIfAborted();
+      const data = parseRecord(event.data);
+      switch (event.event) {
+        case 'end': return data;
+        case 'ready': this.#ready(state, data); break;
+        case 'reset': this.#reset(state, data['reason']); break;
+        default: this.#deliver(event.event, data);
+      }
+      signal.throwIfAborted();
+      if (event.id !== undefined) this.#position = event.id;
+    }
+    return undefined;
+  }
+
+  #ready(state: StreamState, data: Record<string, unknown>): void {
+    // A ready after a delay asks the page to read again. A replay checkpoint only moves the position.
+    const opening = !this.#open;
+    const readAgain = state.behind !== undefined || (opening && (state.first || !!this.#outage));
+    clearInterval(state.behind);
+    state.behind = undefined;
+    this.#opened(state.asked, data, 'live', opening);
+    this.#announce(state.resetEarly, readAgain, opening);
+    state.resetEarly = false;
+    if (opening) {
+      this.#renewing = data['shown'] === true;
+      // Also after a server that does not know shown jobs: nobody would tell the end of the old ones.
+      if (!this.#renewing) this.#showLists([], true);
+    }
+  }
+
+  #reset(state: StreamState, reason: unknown): void {
+    if (reason === 'position') this.#position = null;
+    // The server may have lost what it knew.
+    this.#told = new Map();
+    if (!this.#open) {
+      // Changes between this event and ready would be missed if the page read its state now.
+      state.resetEarly = true;
+      return;
+    }
+    this.#announce(true, false);
+    void this.#tellPresence();
+    if (reason === 'delayed') {
+      clearInterval(state.behind);
+      state.behind = setInterval(() => this.#announce(true, false), times.poll);
     }
   }
 
@@ -574,7 +598,8 @@ export class Live {
     try {
       // Unlike a one-off JSON read, an active poll renews presence on registered scopes. 2 asks for longer, because
       // browsers slow the timers of a hidden tab.
-      const response = await this.#host.open(this.#body(asked), `application/json; presence=${this.#host.hidden() + 1}${this.#page ? `; page=${this.#page}` : ''}`, limit);
+      const page = this.#page ? `; page=${this.#page}` : '';
+      const response = await this.#host.open(this.#body(asked), `application/json; presence=${this.#host.hidden() + 1}${page}`, limit);
       answer = asRecord(await response.json());
     } catch (error) {
       signal.throwIfAborted();
@@ -717,27 +742,25 @@ export class Live {
     }
 
     const { scope, key } = data;
-    const scoped = typeof scope === 'string' && typeof key === 'string';
-    const group = scoped ? this.#byTopic.get(scopeId({ name: scope, key }))
-      : event === 'message' && scope === undefined ? this.#followers : undefined;
+    if (typeof scope !== 'string' || typeof key !== 'string') {
+      if (event === 'message' && scope === undefined) deliverMessage(this.#followers, data);
+      return;
+    }
+    this.#deliverScope(event, data, scope, key);
+  }
+
+  #deliverScope(event: unknown, data: Record<string, unknown>, scope: string, key: string): void {
+    const id = scopeId({ name: scope, key });
+    const group = this.#byTopic.get(id);
     if (!group) return;
-    // Callbacks can add or remove subscriptions. Only subscribers present at dispatch get this event.
     if (event === 'message') {
-      const type = String(data['type']);
-      const recipients = [...group].filter(follower => 'onMessage' in follower.handlers &&
-        (!follower.notifications.length || follower.notifications.includes(type)));
-      const payload = data['data'];
-      for (const [index, follower] of recipients.entries()) {
-        // One owner can use the original parsed object. Other components get independent values.
-        const value = index + 1 === recipients.length ? payload : structuredClone(payload);
-        tell(follower, 'onMessage', scoped ? { type, scope, key, data: value } : { type, data: value });
-      }
-    } else if (scoped && event === 'shown') {
-      const id = scopeId({ name: scope, key });
+      deliverMessage(group, data, scope, key);
+    } else if (event === 'shown') {
       const job = asRecord(data['job']);
       const type = String(data['type']);
       if (this.#keepShown(this.#shownOf(id, type), type, job)) this.#tellShown(id);
-    } else if (scoped) {
+    } else {
+      // Only subscribers present at dispatch get this event.
       for (const follower of [...group]) {
         if (event === 'changed') tell(follower, 'onChanged', { scope, key });
         else if (event === 'presence') tell(follower, 'onPresence', { scope, key });
@@ -748,9 +771,15 @@ export class Live {
 
   #shownOf(scope: string, type: string): ShownList {
     let types = this.#shown.get(scope);
-    if (!types) this.#shown.set(scope, types = new Map());
+    if (!types) {
+      types = new Map();
+      this.#shown.set(scope, types);
+    }
     let list = types.get(type);
-    if (!list) types.set(type, list = new Map());
+    if (!list) {
+      list = new Map();
+      types.set(type, list);
+    }
     return list;
   }
 
@@ -799,7 +828,8 @@ export class Live {
     for (const list of this.#shown.get(id)?.values() ?? []) {
       for (const { job } of list.values()) if (job) jobs.push(job);
     }
-    const json = JSON.stringify(jobs.sort((a, b) => a.id < b.id ? -1 : 1));
+    jobs.sort((a, b) => a.id < b.id ? -1 : 1);
+    const json = JSON.stringify(jobs);
     const [scope, key] = id.split('\n') as [string, string];
     for (const follower of followers) {
       if ((follower.shown.get(id) ?? '[]') === json) continue;
@@ -818,23 +848,13 @@ export class Live {
     for (const [index, follower] of recipients.entries()) {
       const seen = follower.jobs.get(id);
       if (!follower.ready || !follower.jobs.has(id) || follower.closed.signal.aborted) continue;
-      // A full read can supply a missing or changed permission without changing the job itself.
-      if (seen && (version < seen.version || (version === seen.version && (fromEvent || state.can?.cancel === seen.can?.cancel)))) continue;
-      if (fromEvent && (isFinal(state.state) || state.state === 'waiting' || (seen && isFinal(seen.state)))) {
+      if (seen && alreadySeen(seen, state, fromEvent)) continue;
+      if (fromEvent && needsSnapshot(state, seen)) {
         // One read supplies the missing result, input name or rights after a retry to every interested component.
         void this.#readJob(id);
         return;
       }
-      const type = state.type ?? seen?.type;
-      // An event is the same for everybody, so it says only when nobody can cancel any more.
-      const can = fromEvent ? state.can ?? seen?.can : state.can;
-      // Do not retain consumer-owned result objects or depend on a callback leaving them unmodified.
-      follower.jobs.set(id, { state: state.state, version, ...(type === undefined ? {} : { type }), ...(can && { can }) });
-      if (!('onJob' in follower.handlers)) continue;
-      const value = index + 1 === recipients.length ? state : structuredClone(state);
-      if (type !== undefined) value.type = type;
-      if (can) value.can = { ...can };
-      tell(follower, 'onJob', value);
+      deliverJob(follower, state, seen, fromEvent, index + 1 === recipients.length);
     }
   }
 
@@ -873,34 +893,41 @@ export class Live {
         const before = this.#versions.get(id);
         const state = await this.#host.readJob(id, signal);
         if (signal.aborted) break;
-        // A final event may be the last one. An older read cannot complete that notification.
-        const latest = this.#versions.get(id);
-        if (latest !== undefined && state.version < latest) {
-          // A progress event may already have satisfied everyone. Polling a stale copy would
-          // hold the next final notification behind that retry. Final and waiting events
-          // only advance a follower's version after a full read.
-          if (!read.again && [...this.#byTopic.get(id)!].every(f => !f.ready || f.jobs.get(id)?.version === latest)) break;
-          // Read immediately if a newer event arrived during the request. Pace a server still behind it.
-          if (!read.again && before === latest) await sleep(times.poll, signal);
-          continue;
-        }
-        this.#showJob(state, false);
-        // A read that was asked for meanwhile: the answer can be older than the question.
-        if (!read.again) {
-          break;
-        }
+        const delay = this.#acceptJob(id, state, read, before);
+        if (delay === undefined) break;
+        if (delay > 0) await sleep(delay, signal);
       } catch (error) {
-        if (signal.aborted) break;
-        if (codeOf(error) === 'denied') {
-          this.#refuse({ job: id });
-          break;
-        }
-        // Over the limit for calls, many jobs that are read again at once would stay over it.
-        const told = error instanceof PortaqorError ? (error.retryAfter ?? 0) * 1000 : 0;
-        await sleepUntil(performance.now() + Math.max(told, times.poll), signal).catch(() => undefined);
+        if (signal.aborted || !await this.#retryJob(id, error, signal)) break;
       }
     }
     if (this.#reading.get(id) === read) this.#reading.delete(id);
+  }
+
+  /** Delay before the next request, or undefined when everyone has the newest version. */
+  #acceptJob(id: string, state: JobState, read: JobRead, before: number | undefined): number | undefined {
+    const latest = this.#versions.get(id);
+    // A final event may be the last one. An older read cannot complete that notification.
+    if (latest !== undefined && state.version < latest) {
+      // A progress event may already have satisfied everyone. Final and waiting events
+      // only advance a follower's version after a full read.
+      if (!read.again && [...this.#byTopic.get(id)!].every(f => !f.ready || f.jobs.get(id)?.version === latest)) return;
+      // Read immediately if a newer event arrived during the request. Pace a server still behind it.
+      return !read.again && before === latest ? times.poll : 0;
+    }
+    this.#showJob(state, false);
+    // A read that was asked for meanwhile: the answer can be older than the question.
+    return read.again ? 0 : undefined;
+  }
+
+  async #retryJob(id: string, error: unknown, signal: AbortSignal): Promise<boolean> {
+    if (codeOf(error) === 'denied') {
+      this.#refuse({ job: id });
+      return false;
+    }
+    // Over the limit for calls, many jobs that are read again at once would stay over it.
+    const told = error instanceof PortaqorError ? (error.retryAfter ?? 0) * 1000 : 0;
+    await sleepUntil(performance.now() + Math.max(told, times.poll), signal).catch(() => undefined);
+    return true;
   }
 
   /** Each page hears of a mode once, however many attempts fail in it. */
@@ -913,6 +940,74 @@ export class Live {
       }
     }
   }
+}
+
+function deliverMessage(group: Set<Follower>, data: Record<string, unknown>, scope?: string, key?: string): void {
+  // Callbacks can add or remove subscriptions. Only subscribers present at dispatch get this event.
+  const type = String(data['type']);
+  const recipients = [...group].filter(follower => 'onMessage' in follower.handlers &&
+    (!follower.notifications.length || follower.notifications.includes(type)));
+  const payload = data['data'];
+  for (const [index, follower] of recipients.entries()) {
+    // One owner can use the original parsed object. Other components get independent values.
+    const value = index + 1 === recipients.length ? payload : structuredClone(payload);
+    tell(follower, 'onMessage', scope === undefined ? { type, data: value } : { type, scope, key: key!, data: value });
+  }
+}
+
+function alreadySeen(seen: Progress, state: JobState, fromEvent: boolean): boolean {
+  // A full read can supply a missing or changed permission without changing the job itself.
+  return state.version < seen.version || (state.version === seen.version && (fromEvent || state.can?.cancel === seen.can?.cancel));
+}
+
+function needsSnapshot(state: JobState, seen: Progress | undefined): boolean {
+  return isFinal(state.state) || state.state === 'waiting' || (!!seen && isFinal(seen.state));
+}
+
+function deliverJob(follower: Follower, state: JobState, seen: Progress | undefined, fromEvent: boolean, last: boolean): void {
+  const type = state.type ?? seen?.type;
+  // An event is the same for everybody, so it says only when nobody can cancel any more.
+  const can = fromEvent ? state.can ?? seen?.can : state.can;
+  // Do not retain consumer-owned result objects or depend on a callback leaving them unmodified.
+  follower.jobs.set(state.id, { state: state.state, version: state.version, ...(type === undefined ? {} : { type }), ...(can && { can }) });
+  if (!('onJob' in follower.handlers)) return;
+  const value = last ? state : structuredClone(state);
+  if (type !== undefined) value.type = type;
+  if (can) value.can = { ...can };
+  tell(follower, 'onJob', value);
+}
+
+function streamError(error: unknown): Lost | PortaqorError {
+  return error instanceof Lost || error instanceof PortaqorError ? error : new Lost('closed');
+}
+
+function recordEnd(attempts: Attempts, opened: Moment): number {
+  attempts.lost = since(opened) >= times.healthy ? 0 : attempts.lost + 1;
+  return attempts.lost;
+}
+
+async function retryPresence(error: unknown, signal: AbortSignal): Promise<boolean> {
+  if (signal.aborted) {
+    // Let the round end. The next connection sends the details.
+    await new Promise(resolve => setTimeout(resolve));
+    return true;
+  }
+  const code = codeOf(error);
+  if (code === 'invalid' || code === 'denied') {
+    // The same value would be refused again.
+    report(error);
+    return false;
+  }
+  await sleep(times.poll, signal).catch(() => undefined);
+  return true;
+}
+
+function newestDetails(group: Set<Follower>): Follower['details'] {
+  let newest: Follower['details'];
+  for (const { details } of group) {
+    if (details && details.json !== 'null' && (!newest || details.order > newest.order)) newest = details;
+  }
+  return newest;
 }
 
 /** Calls a function of the page. An error in it must not stop the updates of the others. */
