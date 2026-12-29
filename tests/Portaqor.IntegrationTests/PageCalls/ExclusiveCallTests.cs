@@ -77,8 +77,13 @@ public sealed class ExclusiveCallTests(PostgresFixture postgres)
                 1 => world.StartJobAsync(Ben, "finish", input, on: number % 2 == 0 ? world.First : world.Second),
                 _ => world.StartJobAsync(Ada, "send", input, on: number % 2 == 0 ? world.First : world.Second),
             }).ToArray();
-            // All the others are refused while the first one works.
-            await Eventually.TrueAsync(() => calls.Count(call => call.IsCompleted) >= 11, what: "the refused calls");
+            // A winning job returns 202 while its handler still owns the lock. Count the refusals themselves so that the last
+            // request cannot arrive after we let the winner finish.
+            await Eventually.PassesAsync(async () =>
+            {
+                var completed = await Task.WhenAll(calls.Where(call => call.IsCompleted));
+                Assert.Equal(11, completed.Count(answer => OutcomeOf(answer) == "409 conflict busy"));
+            });
             await Eventually.TrueAsync(() => _runs == round + 1, what: "the first one");
             EndOf(input.What).SetResult();
             var outcomes = (await Task.WhenAll(calls)).Select(OutcomeOf).ToList();
