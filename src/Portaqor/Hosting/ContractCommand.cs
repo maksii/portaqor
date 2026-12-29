@@ -45,6 +45,8 @@ internal sealed class ContractCommand(Registrations registrations) : IPortaqorCo
         var jobs = Sorted(registrations.Jobs);
         var messages = Sorted(registrations.Messages);
         var states = Sorted(registrations.States);
+        var conversations = Sorted(registrations.Scopes).Where(scope => scope.Conversation is not null)
+            .Select(scope => (scope.Name, scope.Conversation!.Message.Type)).ToList();
         foreach (var call in operations.Concat<CallDefinition>(jobs))
         {
             types.Add(call.Input.Type, isInput: true);
@@ -53,6 +55,12 @@ internal sealed class ContractCommand(Registrations registrations) : IPortaqorCo
 
         foreach (var input in jobs.SelectMany(job => job.Inputs.Values)) types.Add(input.Input.Type, isInput: true);
         foreach (var content in messages.Select(message => message.Content).Concat(states.Select(state => state.Content))) types.Add(content.Type, isInput: false);
+
+        foreach (var (_, type) in conversations)
+        {
+            types.Add(type, isInput: true);
+            types.Add(type, isInput: false);
+        }
 
         // First, because it gives the names.
         var declarations = types.Declarations();
@@ -63,6 +71,7 @@ internal sealed class ContractCommand(Registrations registrations) : IPortaqorCo
         Section("jobs", jobs.Select(job => (job.Name, Job(job))));
         var scopes = registrations.Scopes.Keys.Order(StringComparer.Ordinal).Select(TypeScriptTypes.Quote).ToList();
         text.Append("  scopes: ").Append(scopes.Count == 0 ? "never" : string.Join(" | ", scopes)).Append(";\n");
+        Section("conversations", conversations.Select(chat => (chat.Name, $"{{ input: {types.Text(chat.Type, true)}; data: {types.Text(chat.Type, false)} }}")));
         Section("messages", messages.Select(message => (message.Name, types.Text(message.Content.Type, false))));
         Section("states", states.Select(state => (state.Name, types.Text(state.Content.Type, false))));
         text.Append("}\n");

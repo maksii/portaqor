@@ -125,7 +125,9 @@ export interface Client<TContract = {}> extends EventTarget {
   follow(topics: Topics<TContract>, handlers: FollowHandlers<TContract>): Following;
 
   /** Follow a page or component, keep its data current and cancel its work on unmount. */
-  mount<T = unknown>(topics: Topics<TContract>, options: MountOptions<T, TContract>): View;
+  mount<T = unknown, const TScopes extends Topics<TContract>['scopes'] = Topics<TContract>['scopes']>(
+    topics: Topics<TContract> & { scopes?: TScopes }, options: MountOptions<T, TContract>,
+  ): View<TContract, TScopes>;
 
   /** End this client's session and forget saved jobs. The host still signs the user out. */
   endSession(): void;

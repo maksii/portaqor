@@ -2156,12 +2156,14 @@ before starting a new version. An incompatible database prevents startup.
 
 ### Types for TypeScript
 
-`contract --out contract.d.ts` writes one exported interface `Contract` with the operations, jobs, scopes, messages and shared states
+`contract --out contract.d.ts` writes one exported interface `Contract` with the operations, jobs, scopes, conversations, messages and shared states
 of the host, and the types that they use. It needs the settings of the host, but asks neither PostgreSQL nor Dataverse. The same registrations
 always give the same file, so keep it with the page and let a build [compare it](guides/browser-integration.md#check-a-page-against-its-host).
 
 - The types are those of the JSON. An input has `?` where a page may leave a field out, and `null` where the type allows it. Enums are their
   names, and IDs, dates and times are `string`. A type that pages send and receive in different forms has two names, such as `Line` and `LineInput`.
+- `conversations` lists each scope that offers [temporary conversations](guides/presence.md#talk-on-a-record).
+  Its `input` checks `send`, and its `data` describes what each entry contains. Mount one named scope to use `view.conversation`.
 - Operations that return a file have the result `Blob`. The operations of [`Files`](#files) are in the file too.
 - A job without `StartableByPages` has the input `never`: a page can follow it, but not start it. Progress data is `unknown`, because no
   registration names its type.

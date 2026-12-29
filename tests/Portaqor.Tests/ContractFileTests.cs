@@ -24,7 +24,7 @@ namespace Portaqor.Tests
                     .Input<Approval>("approval", Rule.Baseline()).Handle((_, _, _) => throw new NotSupportedException());
                 p.Job<OrderRead, None>("order.clean").OnRecord("smp_order", input => input.OrderId, Privilege.Read).Allow(Rule.Baseline()).Handle((_, _, _) => throw new NotSupportedException());
                 p.Files("order.files", "smp_order").Allow(Rule.Baseline()).Notes(Rule.Baseline()).Can(FileActions.List | FileActions.Download | FileActions.Delete);
-                p.Scope("order").OnRecord("smp_order").Allow(Rule.Baseline());
+                p.Scope("order").OnRecord("smp_order").Allow(Rule.Baseline()).Conversations<Approval>(20, TimeSpan.FromMinutes(5));
                 p.Scope("area").WithoutRecord("For a test.").Allow(Rule.SignedIn());
                 p.Message<Approval>("order.approved", "order");
                 p.State<Order>("editing", "order", TimeSpan.FromMinutes(1));
@@ -46,6 +46,9 @@ namespace Portaqor.Tests
                     'order.export': { input: OrderRead; result: { [name: string]: never }; progress: unknown; inputs: { 'approval': Approval } };
                   };
                   scopes: 'area' | 'order';
+                  conversations: {
+                    'order': { input: Approval; data: Approval };
+                  };
                   messages: {
                     'order.approved': Approval;
                   };
@@ -108,6 +111,7 @@ namespace Portaqor.Tests
                   operations: {};
                   jobs: {};
                   scopes: never;
+                  conversations: {};
                   messages: {};
                   states: {};
                 }

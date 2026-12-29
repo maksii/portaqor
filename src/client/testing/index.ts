@@ -436,7 +436,10 @@ export class FakePortaqor {
       if (call.method !== 'POST' || token === undefined) return problem(403, 'denied');
       return this.onNotifications?.(call) ?? { json: { notifications: [], leaseSeconds: 30 } };
     }
-    if (kind === 'conversation') return this.onConversation?.(call) ?? problem(403, 'denied');
+    if (kind === 'conversation') {
+      if (call.method !== 'POST' || token === undefined) return problem(403, 'denied');
+      return this.onConversation?.(call) ?? problem(403, 'denied');
+    }
     if (kind === 'presence') return this.onPresence?.(call) ?? { status: 204 };
     if (kind === 'events') {
       const special = await this.onOpen?.(call);

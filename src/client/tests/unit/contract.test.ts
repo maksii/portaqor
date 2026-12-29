@@ -22,6 +22,7 @@ interface Contract {
     'order.clean': { input: {}; result: null; progress: unknown; inputs: {} };
   };
   scopes: 'order' | 'region';
+  conversations: { order: { input: { text: string; pinned?: boolean }; data: { text: string; pinned: boolean } } };
   messages: { 'order.changed': { orderId: string }; 'order.moved': { region: number } };
   states: { editing: { name: string } };
 }
@@ -107,6 +108,18 @@ export async function typed(client: Client<Contract>, empty: Client<Empty>, job:
     // @ts-expect-error A scope that does not exist.
     shouldRead: change => change.scope === 'oder',
   });
+  const view = client.mount({ scopes: [{ name: 'order', key: ada }] }, {});
+  const chat = view.conversation('all', current => current.entries[0]?.data.text.trim());
+  await chat.send({ text: 'ready' });
+  same<(typeof chat.entries)[number]['data'], { text: string; pinned: boolean }>(true);
+  // @ts-expect-error A renamed conversation field.
+  await view.conversation([ada]).send({ message: 'ready' });
+  // @ts-expect-error An unregistered payload type.
+  view.conversation<{ other: string }>('all');
+  // @ts-expect-error A scope without conversations.
+  client.mount({ scopes: [{ name: 'region', key: '1' }] }, {}).conversation('all');
+  // @ts-expect-error A conversation needs exactly one scope.
+  client.mount({ scopes: [{ name: 'order', key: 'a' }, { name: 'order', key: 'b' }] }, {}).conversation('all');
   followNotifications(client, { notifications: ['order.moved'] }, {
     describe: message => ({ title: message.type === 'order.moved' ? message.data.region.toFixed() : message.type }),
     fallback: () => undefined,
