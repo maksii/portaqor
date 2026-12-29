@@ -12,8 +12,9 @@ Logs are in `artifacts/checks`, packages in `artifacts/packages` and `artifacts/
 
 Install the prerequisites below and put actionlint and ShellCheck on your path. Fetch the remote
 `main` branch. Run `bash eng/verify-push.sh` on a clean commit, passing the remote name if you use
-one other than `origin`. The command runs workflow lint, local analysis of JavaScript, TypeScript
-and C# changes since the merge base, then `bash eng/check.sh --release`. A missing required tool
+one other than `origin`. The command runs workflow lint, local analysis of
+[JavaScript and TypeScript](sonar-js/README.md) and [C#](sonar-dotnet.md) changes since the
+merge base, then `bash eng/check.sh --release`. A missing required tool
 or a failed step stops the push. These checks build and test local artifacts without publishing them.
 
 The hook accepts one successful run in this worktree for the same commit and merge base for 15 minutes.
