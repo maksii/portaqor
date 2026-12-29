@@ -76,25 +76,31 @@ internal sealed class BaselineCompiler(ITableCatalog catalog, RecordFilterParser
     }
 
     /// <summary>
-    /// The permission and its parents up to the first one that is not Parent. Null with the reason when a level is missing or gives this contact
-    /// nothing: every level must be active and every level with roles needs one of the contact. A parent gives its scope, its state and its
-    /// role; its rights say nothing about the rows below it, as on a real portal.
+    /// The leaf supplies the privilege. The first permission that is not Parent supplies the scope and web roles.
+    /// Each level must be active and supported. A site may additionally require a matching role on each
+    /// child with stored role links. Such a link can never replace a role on the root.
     /// </summary>
     public static (IReadOnlyList<TablePermission>? Chain, string? Reason) Chain(SiteModel site, TablePermission leaf, FrozenSet<Guid> roles)
     {
         var chain = new List<TablePermission>(4);
         for (var current = leaf; ;)
         {
-            if (!current.Counts) return (null, $"'{current.Name}' is {(current.IsActive ? "ignored: " + current.Fault : "inactive")}.");
-            if (chain.Contains(current)) return (null, "The parents form a circle.");
-            if (chain.Count == MostLevels) return (null, $"It has more than {MostLevels} levels.");
+            if (ChainFault(chain, current) is { } fault) return (null, fault);
             var isRoot = current.Scope is not PermissionScope.Parent;
-            if ((isRoot || current.Roles.Count > 0) && !roles.Overlaps(current.Roles)) return (null, $"The contact has no web role of '{current.Name}'.");
+            var needsRole = isRoot || (site.Site.Settings.RequireChildPermissionRoles && current.Roles.Count > 0);
+            if (needsRole && !roles.Overlaps(current.Roles)) return (null, $"The contact has no web role of '{current.Name}'.");
             chain.Add(current);
             if (isRoot) return (chain, null);
             if (current.Parent is not { } id || !site.Permissions.TryGetValue(id, out var parent)) return (null, $"The parent of '{current.Name}' does not exist on this site.");
             current = parent;
         }
+    }
+
+    private static string? ChainFault(List<TablePermission> chain, TablePermission current)
+    {
+        if (!current.Counts) return $"'{current.Name}' is {(current.IsActive ? "ignored: " + current.Fault : "inactive")}.";
+        if (chain.Contains(current)) return "The parents form a circle.";
+        return chain.Count == MostLevels ? $"It has more than {MostLevels} levels." : null;
     }
 
     private async ValueTask<RowPredicate> JoinAsync(EnvironmentRuntime environment, TableInfo own, string table, string? relationship, Guid id, CancellationToken cancellationToken) =>

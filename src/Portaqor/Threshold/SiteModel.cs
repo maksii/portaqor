@@ -58,7 +58,7 @@ internal sealed record TablePermission
 
     public Guid? Parent { get; init; }
 
-    /// <summary>Empty for a child that uses the roles of its parent.</summary>
+    /// <summary>Stored role links. A child inherits the root roles even when it still has links of its own.</summary>
     public FrozenSet<Guid> Roles { get; init; } = [];
 
     /// <summary>The query of <see cref="PermissionScope.Custom"/>.</summary>
