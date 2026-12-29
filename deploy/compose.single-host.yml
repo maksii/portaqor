@@ -43,7 +43,7 @@ services:
 
   # Ends TLS with tls.crt and tls.key from the folder of certificates.
   proxy:
-    image: nginx:1.29
+    image: nginx:1.31
     environment:
       PROXY_PORT: "443"
       PROXY_UPSTREAM: host:8080
