@@ -72,7 +72,7 @@ export class TabData {
     const session = this.#session;
     const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(this.#key + user));
     if (session !== this.#session) return;
-    this.#owner = btoa(String.fromCharCode(...new Uint8Array(hash)));
+    this.#owner = btoa(String.fromCodePoint(...new Uint8Array(hash)));
     this.#confirmed = true;
   }
 

@@ -72,7 +72,7 @@ const actions = new Map<string, ErrorAction>([
   ['closed', 'none'],
   ['expired', 'none'],
 ]);
-const unknown = ['network', 'in_progress', 'outcome_unknown', 'already_done'];
+const unknown = new Set(['network', 'in_progress', 'outcome_unknown', 'already_done']);
 
 /**
  * The error of every failed call.
@@ -107,7 +107,7 @@ export class PortaqorError extends Error {
     // Without a waiting time the server cannot say that nothing has happened, and the same call would not run again.
     const stopped = code === 'unavailable' && details.retryAfter === undefined;
     if (stopped) action = 'reload';
-    const outcome = !action || stopped || unknown.includes(code) ? 'unknown' : 'not_done';
+    const outcome = !action || stopped || unknown.has(code) ? 'unknown' : 'not_done';
     Object.assign(this, { status: 0, fields: {}, outcome }, details, { name: 'PortaqorError', code, action: action ?? 'none' });
   }
 }

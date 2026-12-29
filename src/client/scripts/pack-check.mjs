@@ -215,7 +215,8 @@ console.log(Object.keys(client).sort().join());
   const installed = join(folder, 'node_modules/portaqor/dist');
   const web = JSON.parse(await readFile(join(installed, 'web/integrity.json'), 'utf8'));
   const published = JSON.parse(await readFile(join(root, '../../cdn/integrity.json'), 'utf8'));
-  assert.deepEqual(Object.keys(web.files).sort(), [...files].sort());
+  const byName = (left, right) => left.localeCompare(right);
+  assert.deepEqual(Object.keys(web.files).toSorted(byName), files.toSorted(byName));
   for (const file of files) {
     const content = await readFile(join(installed, 'web', file), 'utf8');
     assert.ok(!content.includes('sourceMappingURL'), `web/${file} refers to a source map.`);

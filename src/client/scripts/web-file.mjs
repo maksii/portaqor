@@ -15,12 +15,21 @@ const usage = `Usage: portaqor-web-file --site <folder> [--like <web file>] [cli
 const variants = { client: '', 'client.classic': '.classic', core: '.core', 'core.classic': '.core.classic', browser: '.browser', 'browser.classic': '.browser.classic' };
 const defaults = ['bootstrap.min.css', 'theme.css'];
 
-/** The fields of one record. These files hold one "name: value" in each line. */
+function unquote(text) {
+  const quote = text[0];
+  return text.length > 1 && (quote === '"' || quote === "'") && text.endsWith(quote) ? text.slice(1, -1) : text;
+}
+
+/** The fields of one record. Only the first colon separates the name and value. */
 function read(path) {
   const fields = new Map();
   for (const line of readFileSync(path, 'utf8').split(/\r?\n/)) {
-    const [, name, value] = /^\s*"?(\w+)"?\s*:\s*(.*?),?\s*$/.exec(line) ?? [];
-    if (name) fields.set(name, value.replace(/^(["'])(.*)\1$/, '$2'));
+    const colon = line.indexOf(':');
+    if (colon < 1) continue;
+    const name = unquote(line.slice(0, colon).trim());
+    if (!/^\w+$/.test(name)) continue;
+    const value = line.slice(colon + 1).trim();
+    fields.set(name, unquote(value.endsWith(',') ? value.slice(0, -1).trimEnd() : value));
   }
   return fields;
 }
@@ -32,14 +41,14 @@ function recordLike(fields, name) {
     webfileid: id, name, partialurl: name, hiddenfromsitemap: true, excludefromsearch: true,
     annotationid: randomUUID(), objectid: id, filename: name, mimetype: 'text/javascript',
   };
-  const kept = ['parentpageid', 'publishingstateid', 'isdocument', 'objecttypecode'];
+  const kept = new Set(['parentpageid', 'publishingstateid', 'isdocument', 'objecttypecode']);
   const lines = [];
   const seen = new Set();
   for (const [field, value] of fields) {
     const short = field.replace(/^(adx|mspp)_/, '');
     seen.add(short);
-    if (short in own) lines.push(`${field}: ${own[short]}`);
-    else if (kept.includes(short)) lines.push(`${field}: ${value}`);
+    if (Object.hasOwn(own, short)) lines.push(`${field}: ${own[short]}`);
+    else if (kept.has(short)) lines.push(`${field}: ${value}`);
   }
   for (const needed of ['webfileid', 'name', 'partialurl', 'parentpageid', 'publishingstateid']) {
     if (!seen.has(needed)) throw new Error(`The record has no ${needed}. Choose another web file with --like.`);

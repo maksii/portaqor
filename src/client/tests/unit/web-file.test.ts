@@ -74,3 +74,20 @@ test('a site without a usable web file, an unknown name and a changed file write
   writeFileSync(join(web, name), content);
   assert.equal(run().status, 0);
 });
+
+test('records accept quoted fields and long values without copying inherited or malformed keys', t => {
+  const { folder, run, record } = site(t);
+  const padding = ' '.repeat(40_000);
+  writeFileSync(join(folder, 'theme.css.webfile.yml'), [
+    'adx_name: a', 'adx_partialurl: a', `adx_webfileid: ${guid(1)}`,
+    `  "adx_parentpageid": "${guid(2)}" ,   `, `adx_publishingstateid: '${guid(3)}'`,
+    `adx_objecttypecode: "before:${padding}after"`, 'constructor: ignore', 'adx_toString: ignore',
+    '"adx_parentpageid: missing end quote', 'adx_publishingstateid": missing start quote',
+  ].join('\n'));
+  assert.equal(run().status, 0);
+  const text = record();
+  assert.ok(text.includes(`adx_parentpageid: ${guid(2)}\n`));
+  assert.ok(text.includes(`adx_publishingstateid: ${guid(3)}\n`));
+  assert.ok(text.includes(`adx_objecttypecode: before:${padding}after\n`));
+  assert.doesNotMatch(text, /constructor|toString|missing/);
+});

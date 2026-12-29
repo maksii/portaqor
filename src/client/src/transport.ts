@@ -97,20 +97,8 @@ export class Transport {
     } catch (error) {
       const code = limits.signal?.aborted ? undefined : codeOf(error);
       const lost = isLost(request, error);
-      if (open) {
-        if (lost) open.uncertain = true;
-        request.uncertain ||= open.uncertain || open.running > 1;
-        // After these two the end is known. A rate limit keeps the key for a retry but cannot itself have started a job.
-        keep = code !== 'outcome_unknown' && code !== 'already_done' &&
-          (request.uncertain || code === 'limited' || code === 'unavailable');
-      }
-      // The same error ends all calls of a session. Only each call knows whether something of it had been sent.
-      if (code) {
-        const outcome = request.json !== undefined && (lost || request.uncertain) ? 'unknown' : 'not_done';
-        const { message, ...details } = error as PortaqorError;
-        if (details.outcome !== outcome) throw new PortaqorError(code, message, { ...details, outcome });
-      }
-      throw error;
+      if (open) keep = keepKey(open, request, lost, code);
+      throw withOutcome(request, lost, code, error);
     } finally {
       if (request.file) this.uploads--;
       if (open) {
@@ -131,25 +119,7 @@ export class Transport {
       request.checkExpiry?.();
       let response: Response;
       try {
-        const content = this.#content(request, token);
-        if (request.sending && request.key) {
-          request.sending(request.key);
-          delete request.sending;
-          signal.throwIfAborted();
-        }
-        request.pending = true;
-        const url = this.#base + request.path;
-        const init: RequestInit = {
-          ...content,
-          mode: 'cors',
-          // No `cache` here: Chromium would then also ask for permission (CORS) before every single call.
-          // The server forbids storing its answers.
-          credentials: 'omit',
-          redirect: 'error',
-          signal,
-        };
-        response = await (request.file && request.onUploadProgress
-          ? sendFile(url, init, request.file, request.onUploadProgress) : fetch(url, init));
+        response = await this.#dispatch(request, token, signal);
       } catch {
         signal.throwIfAborted();
         throw unreachable();
@@ -169,6 +139,28 @@ export class Transport {
       if (repeated) throw await readError(response);
       await response.body?.cancel();
     }
+  }
+
+  #dispatch(request: Request, token: string | undefined, signal: AbortSignal): Promise<Response> {
+    const content = this.#content(request, token);
+    if (request.sending && request.key) {
+      request.sending(request.key);
+      delete request.sending;
+      signal.throwIfAborted();
+    }
+    request.pending = true;
+    const url = this.#base + request.path;
+    const init: RequestInit = {
+      ...content,
+      mode: 'cors',
+      // No `cache` here: Chromium would then also ask for permission (CORS) before every single call.
+      // The server forbids storing its answers.
+      credentials: 'omit',
+      redirect: 'error',
+      signal,
+    };
+    return request.file && request.onUploadProgress
+      ? sendFile(url, init, request.file, request.onUploadProgress) : fetch(url, init);
   }
 
   async #repeat<T>(request: Request, limits: CallLimits, read: Read<T>): Promise<T> {
@@ -196,19 +188,21 @@ export class Transport {
         if (error.retryAfter) request.defer?.(error.retryAfter);
         previous = error;
         checkTime();
-        // The queue owns retries so that a server delay and the expiry also survive navigation.
-        const wait = request.checkExpiry || !(limits.retry ?? this.#retry) ? undefined : retryDelay(error, failures);
-        if (wait === undefined) {
-          throw error;
-        }
-        if (isLost(request, error)) request.uncertain = true;
-        if (error.code !== 'in_progress') {
-          failures++;
-        }
+        const wait = this.#retryDelay(request, limits, error, failures);
+        if (error.code !== 'in_progress') failures++;
         await sleep(wait, stop);
         checkTime();
       }
     }
+  }
+
+  #retryDelay(request: Request, limits: CallLimits, error: PortaqorError, failures: number): number {
+    // The queue owns retries so that a server delay and the expiry also survive navigation.
+    if (request.checkExpiry || !(limits.retry ?? this.#retry)) throw error;
+    const wait = retryDelay(error, failures);
+    if (wait === undefined) throw error;
+    if (isLost(request, error)) request.uncertain = true;
+    return wait;
   }
 
   /** Waits between two calls. Ends at once, like a call, when the session does. */
@@ -229,7 +223,8 @@ export class Transport {
   ): Promise<T> {
     const silence = new AbortController();
     // The length of an upload says nothing about the server, so a call with a file has no limit by default.
-    const limit = timeout === undefined ? (request.file ? undefined : times.call) : timeout * 1000;
+    const defaultLimit = request.file ? undefined : times.call;
+    const limit = timeout === undefined ? defaultLimit : timeout * 1000;
     const timer = limit === undefined ? undefined : setTimeout(() => silence.abort(), limit);
     try {
       const signal = AbortSignal.any([stop, silence.signal]);
@@ -300,6 +295,22 @@ export class Transport {
       if (call.key === key && call.id.startsWith(`/jobs/${type}\n`)) this.#open.delete(call);
     }
   }
+}
+
+/** An uncertain call or a rate limit may require the same key even after a refusal. */
+function keepKey(open: OpenCall, request: Request, lost: boolean, code: string | undefined): boolean {
+  if (lost) open.uncertain = true;
+  request.uncertain ||= open.uncertain || open.running > 1;
+  if (code === 'outcome_unknown' || code === 'already_done') return false;
+  return request.uncertain || code === 'limited' || code === 'unavailable';
+}
+
+/** The same error ends all calls of a session. Only each call knows whether something of it had been sent. */
+function withOutcome(request: Request, lost: boolean, code: string | undefined, error: unknown): unknown {
+  if (!code) return error;
+  const outcome = request.json !== undefined && (lost || request.uncertain) ? 'unknown' : 'not_done';
+  const { message, ...details } = error as PortaqorError;
+  return details.outcome === outcome ? error : new PortaqorError(code, message, { ...details, outcome });
 }
 
 /** The last attempt has left and nobody knows what became of it. Before the first send this is never so. */

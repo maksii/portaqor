@@ -113,16 +113,7 @@ export class TokenSource {
         const token = await (this.#provider ? this.#provided(this.#provider, signal) : this.#fetch(signal, started));
         if (attempt.signal.aborted) continue;
         closed.throwIfAborted();
-        // A sleeping browser can suspend the abort timer for longer than the token's entire lifetime.
-        if (since(started) >= times.tokenRequest || since(token.requested) >= token.lifetime) {
-          this.#forceRefresh = true;
-          throw new PortaqorError('network', 'Token request expired.');
-        }
-        if (this.#user === undefined && this.#hint !== undefined && this.#hint !== token.user) {
-          // Pin the account the call started under, but confirm it before sending any work.
-          this.#user = token.user;
-          continue;
-        }
+        if (!this.#current(token, started)) continue;
         await this.#accept(token);
         if (attempt.signal.aborted) continue;
         closed.throwIfAborted();
@@ -134,6 +125,20 @@ export class TokenSource {
         this.#attempt = undefined;
       }
     }
+  }
+
+  #current(token: Token, started: Moment): boolean {
+    // A sleeping browser can suspend the abort timer for longer than the token's entire lifetime.
+    if (since(started) >= times.tokenRequest || since(token.requested) >= token.lifetime) {
+      this.#forceRefresh = true;
+      throw new PortaqorError('network', 'Token request expired.');
+    }
+    if (this.#user === undefined && this.#hint !== undefined && this.#hint !== token.user) {
+      // Pin the account the call started under, but confirm it before sending any work.
+      this.#user = token.user;
+      return false;
+    }
+    return true;
   }
 
   async #fetch(signal: AbortSignal, requested: Moment): Promise<Token> {
@@ -269,6 +274,6 @@ function decodePart(part = ''): Record<string, unknown> {
 
 /** Random bytes as Base64url text without padding. */
 export function randomText(bytes: number): string {
-  const text = String.fromCharCode(...crypto.getRandomValues(new Uint8Array(bytes)));
+  const text = String.fromCodePoint(...crypto.getRandomValues(new Uint8Array(bytes)));
   return btoa(text).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '');
 }
