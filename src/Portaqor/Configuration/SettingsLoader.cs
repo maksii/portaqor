@@ -9,7 +9,14 @@ internal static partial class SettingsLoader
 {
     private const string ConnectionPath = "ConnectionStrings:Portaqor";
 
+    /// <summary>A mistake that is reported already. Without a name of its own, because the message lists the names.</summary>
+    private const ConfiguredSignIn UnknownSignIn = (ConfiguredSignIn)(-1);
+
+    private const int MostParallel = 1000;
+    private const int LargestResponseMb = 1024;
+
     private static readonly TimeSpan Second = TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan LongestService = TimeSpan.FromMinutes(10);
     private static readonly TimeSpan Day = TimeSpan.FromDays(1);
 
     /// <summary>
@@ -290,9 +297,12 @@ internal static partial class SettingsLoader
             Path = section.Path,
             Url = WithSlash(url ?? new Uri("https://missing.invalid/")),
             AllowedNetworks = networks,
-            Timeout = section.Duration("Timeout", TimeSpan.FromSeconds(30), Second, TimeSpan.FromMinutes(10)),
-            MaxParallel = section.Number("MaxParallel", 16, most: 1000),
-            MaxResponseMb = section.Number("MaxResponseMb", 10, most: 1024),
+            Timeout = section.Duration(nameof(ServiceLimits.Timeout), TimeSpan.FromSeconds(30), Second, LongestService),
+            MaxParallel = section.Number(nameof(ServiceLimits.MaxParallel), 16, most: MostParallel),
+            MaxResponseMb = section.Number(nameof(ServiceLimits.MaxResponseMb), 10, most: LargestResponseMb),
+            StatedLimits = new[] { nameof(ServiceLimits.Timeout), nameof(ServiceLimits.MaxParallel), nameof(ServiceLimits.MaxResponseMb) }.Where(section.Has).ToHashSet(StringComparer.Ordinal),
+            SignIn = section.Text("SignIn") is null ? null : section.Choice("SignIn", UnknownSignIn),
+            KeyHeader = section.Text("KeyHeader"),
             Key = section.Secret("Key"),
             ClientId = section.Text("ClientId"),
             ClientSecret = section.Secret("ClientSecret"),
@@ -302,6 +312,22 @@ internal static partial class SettingsLoader
         };
         section.Finish();
         return settings;
+    }
+
+    /// <summary>What the host registers for a service, as far as the settings do not say it. Wrong values are problems, also when a setting wins.</summary>
+    public static ServiceSettings WithLimits(ServiceSettings settings, ServiceLimits limits, string label, List<string> problems)
+    {
+        if (limits.Timeout is { } timeout && (timeout < Second || timeout > LongestService)) problems.Add($"{label}: the limit Timeout must be from {Second:c} to {LongestService:c}.");
+        if (limits.MaxParallel is < 1 or > MostParallel) problems.Add($"{label}: the limit MaxParallel must be from 1 to {MostParallel}.");
+        if (limits.MaxResponseMb is < 1 or > LargestResponseMb) problems.Add($"{label}: the limit MaxResponseMb must be from 1 to {LargestResponseMb}.");
+        return settings with
+        {
+            Timeout = Pick(nameof(limits.Timeout), limits.Timeout, settings.Timeout),
+            MaxParallel = Pick(nameof(limits.MaxParallel), limits.MaxParallel, settings.MaxParallel),
+            MaxResponseMb = Pick(nameof(limits.MaxResponseMb), limits.MaxResponseMb, settings.MaxResponseMb),
+        };
+
+        T Pick<T>(string name, T? registered, T configured) where T : struct => settings.StatedLimits.Contains(name) ? configured : registered ?? configured;
     }
 
     private static CertificateSettings? Certificate(SettingsReader parent)

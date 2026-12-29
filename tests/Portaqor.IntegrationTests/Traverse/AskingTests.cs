@@ -1,0 +1,255 @@
+using System.Collections.Concurrent;
+using System.Net.Http.Json;
+using Portaqor.TestKit;
+using Portaqor.Traverse;
+
+namespace Portaqor.IntegrationTests.Traverse;
+
+/// <summary><c>StartOnceAsync</c> and <c>PollAsync</c>: work in other systems that starts at most once, and questions that are asked again.</summary>
+public sealed class AskingTests(PostgresFixture postgres)
+{
+    private static readonly Guid Ada = Guid.NewGuid();
+
+    private readonly ConcurrentQueue<string> _seen = new();
+
+    private int Count(string what) => _seen.Count(line => line == what);
+
+    private void Start(PortaqorBuilder p, Func<JobContext, CancellationToken, Task<string>> run) =>
+        p.Job<Note, Answer>("ship").WithoutRecord("test").Allow(Rule.SignedIn()).Attempts(3)
+            .OnEnded((context, _, _) =>
+            {
+                _seen.Enqueue($"ended {context.Code ?? "-"} {context.MayHaveStarted("ship")}");
+                return Task.CompletedTask;
+            })
+            .Handle(async (context, _, cancellationToken) => new Answer(await run(context, cancellationToken)));
+
+    private Task<string> ShipAsync(JobContext context, Func<Task<string>> start, Func<Task<string?>> confirm, TimeSpan confirmFor, CancellationToken cancellationToken) =>
+        context.StartOnceAsync(
+            "ship",
+            (_, _) =>
+            {
+                _seen.Enqueue("start");
+                return start();
+            },
+            (_, _) =>
+            {
+                _seen.Enqueue("confirm");
+                return confirm();
+            },
+            confirmFor, cancellationToken);
+
+    private async Task<(JobLab Lab, Guid Id)> RunAsync(Func<JobContext, CancellationToken, Task<string>> run, string state)
+    {
+        var lab = await JobLab.CreateAsync(postgres, p => Start(p, run));
+        await lab.ExecuteAsync("INSERT INTO portaqor.instance (id, name, version, roles, ended_types) VALUES (gen_random_uuid(), 'new', '1.1.2', '{Worker}', '{ship}')");
+        var instance = await lab.StartAsync();
+        var id = await instance.StartJobAsync("ship", new Note("x"), Ada);
+        await lab.WaitForAsync(id, state);
+        return (lab, id);
+    }
+
+    private static Task<List<string>> ResultAsync(JobLab lab, Guid id) => lab.ListAsync("SELECT result->>'text', error_code FROM portaqor.job WHERE id = $1", id);
+
+    [Fact]
+    public async Task Work_that_answers_starts_once_also_when_the_handler_runs_again()
+    {
+        var (lab, id) = await RunAsync(async (context, stop) =>
+        {
+            var shipment = await ShipAsync(context, () => Task.FromResult("S-1"), () => Task.FromResult<string?>("wrong"), TimeSpan.FromSeconds(5), stop);
+            await context.DelayAsync(TimeSpan.FromSeconds(0.1), stop);
+            return shipment;
+        }, "succeeded");
+        await using var _ = lab;
+
+        Assert.Equal(["S-1 -"], await ResultAsync(lab, id));
+        Assert.Equal((1, 0), (Count("start"), Count("confirm")));
+    }
+
+    [Fact]
+    public async Task A_lost_answer_is_confirmed_and_the_work_is_not_started_again()
+    {
+        var (lab, id) = await RunAsync(
+            (context, stop) => ShipAsync(context, () => throw new TimeoutException("No answer."), () => Task.FromResult(Count("confirm") < 2 ? null : "S-1"), TimeSpan.FromSeconds(30), stop),
+            "succeeded");
+        await using var _ = lab;
+
+        Assert.Equal(["S-1 -"], await ResultAsync(lab, id));
+        Assert.Equal((1, 2), (Count("start"), Count("confirm")));
+        // The pause between the questions held no worker.
+        Assert.Contains("delayed", await lab.TimelineAsync(id));
+    }
+
+    [Fact]
+    public async Task Work_that_nobody_finds_ends_the_job_with_an_unknown_outcome()
+    {
+        var (lab, id) = await RunAsync(
+            (context, stop) => ShipAsync(context, () => throw new TimeoutException("No answer."), () => Task.FromResult<string?>(null), TimeSpan.FromSeconds(1.5), stop), "failed");
+        await using var _ = lab;
+
+        Assert.Equal(["- outcome_unknown"], await ResultAsync(lab, id));
+        Assert.Equal(1, Count("start"));
+        Assert.InRange(Count("confirm"), 2, 4);
+        await Eventually.TrueAsync(() => _seen.Contains("ended outcome_unknown True"), what: "the work after the end");
+    }
+
+    [Fact]
+    public async Task A_failure_that_surely_came_before_the_start_may_start_again()
+    {
+        var (lab, id) = await RunAsync(
+            (context, stop) => ShipAsync(
+                context,
+                () => Count("start") < 3 ? throw new PortaqorException(ErrorCode.Unavailable, "Full.") { NothingHappened = true, RetryAfter = TimeSpan.FromSeconds(0.2) } : Task.FromResult("S-1"),
+                () => Task.FromResult<string?>("wrong"), TimeSpan.FromSeconds(5), stop),
+            "succeeded");
+        await using var _ = lab;
+
+        Assert.Equal(["S-1 -"], await ResultAsync(lab, id));
+        Assert.Equal((3, 0), (Count("start"), Count("confirm")));
+    }
+
+    [Fact]
+    public async Task An_outage_during_the_confirmation_is_no_answer_so_the_job_comes_back()
+    {
+        var (lab, id) = await RunAsync(
+            (context, stop) => ShipAsync(
+                context, () => throw new TimeoutException("No answer."),
+                () => Count("confirm") < 3 ? throw new PortaqorException(ErrorCode.Unavailable, "Down.") { RetryAfter = TimeSpan.FromSeconds(0.6) } : Task.FromResult<string?>("S-1"), TimeSpan.FromSeconds(1), stop),
+            "succeeded");
+        await using var _ = lab;
+
+        Assert.Equal(["S-1 -"], await ResultAsync(lab, id));
+        Assert.Equal((1, 3), (Count("start"), Count("confirm")));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Portaqor_knows_whether_a_service_request_has_left(bool arrives)
+    {
+        await using var service = await FakeService.StartAsync();
+        // Nobody listens on the closed port, so the request cannot have arrived. The other service takes the request and drops the connection.
+        var closed = new Uri($"http://127.0.0.1:{FreePort.Next()}/");
+        if (arrives) service.Script.Always(Reply.Drop(), request => request.Address == "/ships");
+        await using var lab = await JobLab.CreateAsync(postgres, p => Start(p.Service("erp", ServiceSignIn.None()), (context, stop) => ShipAsync(
+            context,
+            async () =>
+            {
+                using var answer = await context.Service("erp").PostAsJsonAsync("ships", new { order = 1 }, stop);
+                return "S-1";
+            },
+            () => Task.FromResult<string?>("found"), TimeSpan.FromSeconds(1), stop)));
+        var instance = await lab.StartAsync(new JobInstanceOptions
+        {
+            Settings = new Dictionary<string, string?> { ["Portaqor:Services:erp:Url"] = (arrives ? service.Url : closed).AbsoluteUri, ["Portaqor:Services:erp:AllowedNetworks:0"] = "127.0.0.0/8" },
+        });
+        var id = await instance.StartJobAsync("ship", new Note("x"), Ada);
+
+        if (arrives)
+        {
+            await lab.WaitForAsync(id, "succeeded");
+            Assert.Equal(["found -"], await ResultAsync(lab, id));
+            Assert.Equal(1, Count("start"));
+            return;
+        }
+
+        await Eventually.TrueAsync(async () => (await lab.TimelineAsync(id)).Contains("given_back"), what: "the outage");
+        Assert.Equal(0, Count("confirm"));
+        Assert.Empty(await lab.ListAsync("SELECT name FROM portaqor.job_step WHERE job_id = $1", id));
+    }
+
+    [Fact]
+    public async Task A_question_is_asked_until_there_is_an_answer_and_long_pauses_hold_no_worker()
+    {
+        var (lab, id) = await RunAsync(async (context, stop) =>
+        {
+            var answer = await context.PollAsync(
+                "shipped",
+                _ =>
+                {
+                    _seen.Enqueue("ask");
+                    return Task.FromResult<int?>(Count("ask") < 4 ? null : 7);
+                },
+                Backoff.From(TimeSpan.FromSeconds(0.2), max: TimeSpan.FromSeconds(1)), TimeSpan.FromMinutes(1), stop);
+            return $"{answer}";
+        }, "succeeded");
+        await using var _ = lab;
+
+        Assert.Equal(["7 -"], await ResultAsync(lab, id));
+        Assert.Equal(4, Count("ask"));
+        Assert.Contains("delayed", await lab.TimelineAsync(id));
+        Assert.Equal(0, await lab.ScalarAsync<int>("SELECT failures FROM portaqor.job WHERE id = $1", id));
+    }
+
+    [Fact]
+    public async Task The_deadline_counts_from_the_first_question_also_after_a_failed_attempt_and_no_answer_stays_no_answer()
+    {
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        var (lab, id) = await RunAsync(async (context, stop) =>
+        {
+            var answer = await context.PollAsync(
+                "shipped",
+                _ =>
+                {
+                    _seen.Enqueue("ask");
+                    if (Count("ask") == 2) throw new PortaqorException(ErrorCode.Conflict, "A failed attempt.") { RetryAfter = TimeSpan.FromSeconds(1) };
+                    if (Count("ask") == 3) throw new PortaqorException(ErrorCode.Unavailable, "Counts as no answer yet.");
+                    return Task.FromResult<string?>(null);
+                },
+                Backoff.Every(TimeSpan.FromSeconds(0.3)), TimeSpan.FromSeconds(3), stop);
+            _seen.Enqueue(answer ?? "none");
+            var asked = Count("ask");
+            // The handler runs again from the top. The answer must be the same, although the time is over now.
+            await context.DelayAsync(TimeSpan.FromSeconds(0.1), stop);
+            return $"{answer ?? "none"}";
+        }, "succeeded");
+        await using var _ = lab;
+
+        Assert.Equal(["none -"], await ResultAsync(lab, id));
+        Assert.Equal(2, Count("none"));
+        // Three seconds, and not three more after the failure in the middle.
+        Assert.InRange(clock.Elapsed.TotalSeconds, 3, 6.5);
+        Assert.Equal(1, await lab.ScalarAsync<int>("SELECT failures FROM portaqor.job WHERE id = $1", id));
+    }
+
+    [Theory]
+    [InlineData(0.2)]
+    [InlineData(60)]
+    public async Task A_cancel_ends_the_questions_at_once(double pause)
+    {
+        await using var lab = await JobLab.CreateAsync(postgres, p => Start(p, async (context, stop) => $"{await context.PollAsync(
+            "shipped",
+            _ =>
+            {
+                _seen.Enqueue("ask");
+                return Task.FromResult<string?>(null);
+            },
+            Backoff.Every(TimeSpan.FromSeconds(pause)), TimeSpan.FromHours(1), stop)}"));
+        var instance = await lab.StartAsync();
+        var id = await instance.StartJobAsync("ship", new Note("x"), Ada);
+        await Eventually.TrueAsync(() => Count("ask") > 0, what: "the first question");
+
+        await instance.Call(Ada).Jobs.CancelAsync(id, JobLab.Token);
+
+        await lab.WaitForAsync(id, "cancelled", TimeSpan.FromSeconds(3));
+    }
+
+    [Fact]
+    public async Task Names_are_unique_and_neither_runs_inside_a_step()
+    {
+        var (lab, id) = await RunAsync(async (context, stop) =>
+        {
+            await context.StepAsync("a", (_, _) => Task.CompletedTask, stop);
+            var twice = await Record.ExceptionAsync(() => context.StartOnceAsync("a", (_, _) => Task.FromResult(1), (_, _) => Task.FromResult<int?>(1), TimeSpan.Zero, stop));
+            Exception? started = null, asked = null;
+            await context.StepAsync("b", async (_, _) =>
+            {
+                started = await Record.ExceptionAsync(() => context.StartOnceAsync("c", (_, _) => Task.FromResult(1), (_, _) => Task.FromResult<int?>(1), TimeSpan.Zero, stop));
+                asked = await Record.ExceptionAsync(() => context.PollAsync("d", _ => Task.FromResult<int?>(1), Backoff.Every(TimeSpan.FromSeconds(1)), TimeSpan.FromSeconds(1), stop));
+            }, stop);
+            return $"{twice?.GetType().Name} {started?.GetType().Name} {asked?.GetType().Name}";
+        }, "succeeded");
+        await using var _ = lab;
+
+        Assert.Equal(["InvalidOperationException InvalidOperationException InvalidOperationException -"], await ResultAsync(lab, id));
+    }
+}

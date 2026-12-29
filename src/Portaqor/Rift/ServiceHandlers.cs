@@ -15,6 +15,20 @@ internal sealed partial class ServiceHandler(ServiceChannel channel, CallState c
 {
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
+        try
+        {
+            return await SendCheckedAsync(request, cancellationToken);
+        }
+        catch (Exception exception)
+        {
+            // The effect of the request has ended before, so a watch knows whether it may have arrived.
+            call.Effects.Failed(exception);
+            throw;
+        }
+    }
+
+    private async Task<HttpResponseMessage> SendCheckedAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    {
         channel.Target.Check(request);
         var effect = new ServiceEffect(call, request, channel.Target);
         var previous = connection.Current.Value;
@@ -22,10 +36,12 @@ internal sealed partial class ServiceHandler(ServiceChannel channel, CallState c
         var began = time.GetTimestamp();
         // Null: nobody waited for the answer, or a rule of the host stopped the request. That says nothing about the service.
         bool? failed = null;
+        HttpStatusCode? status = null;
         try
         {
             var pipeline = effect.CanRepeat ? channel.Repeated : channel.Once;
             var response = await pipeline.ExecuteAsync(static async (state, token) => await state.Handler.PassOnAsync(state.Request, token), (Handler: this, Request: request), cancellationToken);
+            status = response.StatusCode;
             // The status codes with which a service or the proxy before it says that it cannot answer now.
             // 401 says that the credential of the host is not valid any more.
             failed = response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.TooManyRequests or >= HttpStatusCode.InternalServerError;
@@ -51,6 +67,9 @@ internal sealed partial class ServiceHandler(ServiceChannel channel, CallState c
             effect.End();
             if (effect.HasNoCredential) failed = true;
             if (failed is { } outcome) channel.Health.Record(began, outcome);
+            var milliseconds = (long)time.GetElapsedTime(began).TotalMilliseconds;
+            if (status is { } known) LogAnswered(logger, channel.Name, request.Method.Method, (int)known, milliseconds);
+            else if (effect.WasTried) LogUnanswered(logger, channel.Name, request.Method.Method, milliseconds);
         }
     }
 
@@ -58,6 +77,13 @@ internal sealed partial class ServiceHandler(ServiceChannel channel, CallState c
     internal static bool HasLastingBody(HttpRequestMessage request) => request.Content is null or ByteArrayContent or ReadOnlyMemoryContent or System.Net.Http.Json.JsonContent;
 
     private Task<HttpResponseMessage> PassOnAsync(HttpRequestMessage request, CancellationToken cancellationToken) => base.SendAsync(request, cancellationToken);
+
+    // One line for each call, with its repetitions. Without the address: its path and query can hold IDs, names and keys.
+    [LoggerMessage(Level = LogLevel.Information, Message = "The service {Service} answered {Method} with {Status} after {Milliseconds} ms.")]
+    private static partial void LogAnswered(ILogger logger, string service, string method, int status, long milliseconds);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "The service {Service} gave no answer to {Method} within {Milliseconds} ms.")]
+    private static partial void LogUnanswered(ILogger logger, string service, string method, long milliseconds);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "The service {Service} cannot be reached: {Reason}")]
     private static partial void LogFailed(ILogger logger, string service, string reason);
@@ -92,6 +118,9 @@ internal sealed class ServiceEffect
     public bool HasNoCredential { get; private set; }
 
     public void MissCredential() => HasNoCredential = true;
+
+    /// <summary>At least one attempt left this service, or tried to connect.</summary>
+    public bool WasTried { get; private set; }
 
     // A sign-in handler runs after the choice of retry policy, before each attempt.
     public void Check(HttpRequestMessage request)
@@ -130,9 +159,13 @@ internal sealed class ServiceEffect
     /// <summary>Directly before sending. Throws in a read-only operation.</summary>
     public void Begin(string service)
     {
-        if (_effects is null || _hasBegun) return;
-        _effects.Begin($"call of the service '{service}'");
-        _hasBegun = true;
+        if (_effects is not null && !_hasBegun)
+        {
+            _effects.Begin($"call of the service '{service}'");
+            _hasBegun = true;
+        }
+
+        WasTried = true;
     }
 
     /// <summary>

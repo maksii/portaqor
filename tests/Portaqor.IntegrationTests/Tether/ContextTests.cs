@@ -6,8 +6,8 @@ using Portaqor.IntegrationTests.Threshold;
 using Portaqor.Tether;
 using Portaqor.TestKit;
 using Portaqor.Threshold;
-using Reference = Portaqor.TestKit.Reference;
-using Scope = Portaqor.TestKit.Scope;
+using Reference = Portaqor.Testing.Reference;
+using Scope = Portaqor.Testing.Scope;
 
 namespace Portaqor.IntegrationTests.Tether;
 

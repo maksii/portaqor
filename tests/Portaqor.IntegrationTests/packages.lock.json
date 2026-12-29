@@ -670,7 +670,13 @@
         "type": "Project",
         "dependencies": {
           "Microsoft.AspNetCore.Authentication.OpenIdConnect": "[11.0.1, )",
-          "Portaqor": "[1.0.0, )"
+          "Portaqor": "[1.1.2, )"
+        }
+      },
+      "portaqor.testing": {
+        "type": "Project",
+        "dependencies": {
+          "Portaqor": "[1.1.2, )"
         }
       },
       "portaqor.testkit": {
@@ -678,6 +684,7 @@
         "dependencies": {
           "Microsoft.Extensions.TimeProvider.Testing": "[11.1.0, )",
           "Npgsql": "[11.0.0, )",
+          "Portaqor.Testing": "[1.1.2, )",
           "Testcontainers.PostgreSql": "[4.17.0, )",
           "xunit.v3.assert": "[4.0.4, )",
           "xunit.v3.extensibility.core": "[4.0.4, )"
@@ -689,8 +696,8 @@
           "Azure.Identity": "[1.21.0, )",
           "OpenTelemetry.Exporter.OpenTelemetryProtocol": "[1.22.0, )",
           "OpenTelemetry.Extensions.Hosting": "[1.22.0, )",
-          "Portaqor": "[1.0.0, )",
-          "Portaqor.Admin": "[1.0.0, )"
+          "Portaqor": "[1.1.2, )",
+          "Portaqor.Admin": "[1.1.2, )"
         }
       },
       "Azure.Identity": {

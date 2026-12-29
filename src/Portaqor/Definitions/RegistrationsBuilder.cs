@@ -81,7 +81,7 @@ internal sealed partial class RegistrationsBuilder
         var messages = Collect(_registered.Messages, message => Message(message.Name, message.Type, message.Scopes, message.IsBroadcast, message.Delivery, scopes), message => message.Name, "message");
         Once(messages.Values, message => message.Content.Type, message => $"message {message.Name}");
         var states = Collect(_registered.States, state => State(state.Name, state.Type, state.Scope, state.ExpiresAfter, scopes), state => state.Name, "state");
-        var services = Collect(_registered.OutsideServices, service => Service(service.Name, service.SignIn), service => service.Name, "service");
+        var services = Collect(_registered.OutsideServices, service => Service(service.Name, service.SignIn, service.Limits), service => service.Name, "service");
         Unregistered("Services", _settings.Services.Keys, _registered.OutsideServices.Select(service => service.Name));
         foreach (var name in _registered.Questions.Select(question => question.Service).Except(_registered.OutsideServices.Select(service => service.Name)))
             _problems.Add($"service {name}: Asks names a service that is not registered.");
@@ -564,13 +564,40 @@ internal sealed partial class RegistrationsBuilder
         return null;
     }
 
-    private ServiceDefinition? Service(string name, ServiceSignIn signIn)
+    private ServiceDefinition? Service(string name, ServiceSignIn signIn, ServiceLimits? limits)
     {
         var label = $"service {name}";
         if (!_settings.Services.TryGetValue(name, out var settings))
         {
             _problems.Add($"{label}: Portaqor:Services:{name} is required, with at least the Url.");
             return null;
+        }
+
+        if (limits is not null) settings = SettingsLoader.WithLimits(settings, limits, label, _problems);
+        if (signIn.Kind is ServiceSignInKind.Settings)
+        {
+            if (settings.SignIn is not { } chosen)
+            {
+                Missing("SignIn");
+                return null;
+            }
+
+            // The settings have reported it.
+            if (!Enum.IsDefined(chosen)) return null;
+            signIn = signIn.Choose(chosen, settings.KeyHeader);
+            if (signIn.Kind is ServiceSignInKind.ApiKey && signIn.Header is null)
+            {
+                Missing("KeyHeader");
+                return null;
+            }
+
+            if (signIn.Kind is not ServiceSignInKind.ApiKey && settings.KeyHeader is not null) _problems.Add($"{settings.Path}:KeyHeader is only for SignIn ApiKey.");
+        }
+        else
+        {
+            // Without this an operator could believe that the setting decides.
+            foreach (var key in new[] { settings.SignIn is null ? null : "SignIn", settings.KeyHeader is null ? null : "KeyHeader" }.OfType<string>())
+                _problems.Add($"{settings.Path}:{key} has no effect, because the code of the host fixes the sign-in of the {label}. Remove it, or register the service with ServiceSignIn.FromSettings().");
         }
 
         switch (signIn.Kind)

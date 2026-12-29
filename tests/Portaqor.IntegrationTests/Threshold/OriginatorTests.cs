@@ -4,7 +4,7 @@ using Portaqor.Hosting;
 using Portaqor.TestKit;
 using Portaqor.Tether;
 using Portaqor.Threshold;
-using Reference = Portaqor.TestKit.Reference;
+using Reference = Portaqor.Testing.Reference;
 
 namespace Portaqor.IntegrationTests.Threshold;
 

@@ -36,8 +36,7 @@ builder.AddPortaqor(p =>
     p.DataverseToken(async (request, cancel) =>
     {
         var identity = request.Purpose is DataversePurpose.Jobs ? jobs : pages;
-        var scope = new Uri(request.Url, ".default").AbsoluteUri;
-        var token = await identity.GetTokenAsync(new TokenRequestContext([scope]), cancel);
+        var token = await identity.GetTokenAsync(new TokenRequestContext([request.Scope]), cancel);
         return new DataverseToken(token.Token, token.ExpiresOn);
     });
     p.Add<CaseModule>();
@@ -51,15 +50,45 @@ return await app.RunPortaqorAsync(args);
 | Call | Meaning |
 | --- | --- |
 | `AddPortaqor` | Call once. Register handlers here or in modules |
-| `DataverseToken` | Required once. Supplies a token for each environment and purpose. Portaqor caches it until shortly before expiry |
+| `DataverseToken` | Required once. Supplies a token for each environment and purpose. Portaqor caches it until shortly before expiry. `request.Scope` is the scope of the environment for any `TokenCredential` of the package `Azure.Identity` |
 | `Add<TModule>()` | Calls `Register` on an `IPortaqorModule` with a parameterless constructor |
 | `Services` | The services of the host, for your own classes |
+| `StartCheck<T>()` | Runs your own [check at the start](#check-your-own-settings) and in the command `check` |
 | `AddAdmin()` | Adds the staff page at `/admin`, from the package `Portaqor.Admin`. Needs the settings [`Admin`](#staff-page) |
 | `MapPortaqor` | Maps the [HTTP API](#http-api) and health endpoints |
 | `RunPortaqorAsync` | Runs a [command](#commands-and-health), or serves until shutdown |
 
 `Purpose` is `Pages` or `Jobs`. Separate application users keep large jobs from consuming the pages'
 per-user request limits.
+
+### Check your own settings
+
+A mistake in a setting of your application should stop the start, as a mistake in a setting of Portaqor does:
+
+```csharp
+p.StartCheck<ArchiveCheck>();
+
+public sealed class ArchiveCheck(IConfiguration settings) : IStartCheck
+{
+    public async Task CheckAsync(StartCheckReport report, CancellationToken cancellationToken)
+    {
+        if (settings["Archive:Folder"] is not { Length: > 0 } folder) report.Error("Archive:Folder is required.");
+        else if (!Directory.Exists(folder)) report.Waiting("The folder of the archive is not there yet.");
+        else if (!File.Exists(Path.Combine(folder, "index"))) report.Warning("The archive has no index, so a search reads every file.");
+        await Task.CompletedTask;
+    }
+}
+```
+
+| Report | At the start | In the command `check` |
+| --- | --- | --- |
+| `Error` | The host does not start | `error:` and exit code 1 |
+| `Warning` | Logged | `warning:` |
+| `Waiting` | The process runs but serves no calls and `/health/ready` stays at 503. The check runs again every five seconds until it no longer waits | `error:` and exit code 1 |
+
+- Each text starts with the name of the class. Put no secrets into it.
+- The check gets its dependencies from a scope of its own. It can run several times and must not change anything.
+- An exception stops the start, except `ErrorCode.Unavailable`, which counts as `Waiting` like a check that takes more than 30 seconds.
 
 ### Register a module
 
@@ -276,6 +305,7 @@ Every handler of an operation, job or event has these members:
 | `Site`, `Sites` | The portal. For work of a system or schedule, all its portals |
 | `Authorization` | The rule and the web roles that allowed it |
 | `Reference` | The number that the page, the log and the audit show, such as `7KQ2-M4XD` |
+| `CreatedAt` | In a job: when it was started. The same in every attempt |
 | `Information` | Fields that the page has sent. **Not trusted** |
 | `Logger` | Adds site, originator, operation, job and reference to each line |
 | `Jobs`, `Live`, `State`, `Webhooks` | See [jobs](#jobs), [live updates](#live-updates) and [webhooks](#outgoing-webhooks) |
@@ -447,7 +477,7 @@ you supply. Use it only when your code enforces the necessary restrictions.
 
 | Class | Members |
 | --- | --- |
-| `context.Record` | `Id`, `Table`, `Version`, `ReadAsync<T>`, `UpdateAsync`, `DeleteAsync`, `LinkAsync`, `UnlinkAsync` |
+| `context.Record` | `Id`, `Table`, `Version`, `ReadAsync<T>`, `UpdateAsync`, `DeleteAsync`, `LinkAsync`, `UnlinkAsync`. Removing a link that does not exist succeeds |
 | `context.List` | `QueryAsync<T>` for a page of rows, `QueryAllAsync<T>` for all, page after page |
 | `context.NewRecords` | `CreateAsync`, `CreateManyAsync`, both also with [chosen IDs](#choose-the-id-of-a-new-row) |
 | `context.AsApplication(reason)` | The same for every table, and `UpsertAsync`, `UpdateManyAsync`, `UpsertManyAsync`, `ExecuteAsync` for actions, `Url` and `GetTokenAsync` for Microsoft's SDK |
@@ -875,6 +905,8 @@ A unique index in PostgreSQL decides, so two starts at the same moment on two in
 - Within a step, Portaqor saves queued jobs, live events, shared state changes and webhooks with the step
   result. Outside a step, these changes take effect immediately and can repeat on the next attempt.
   `State.TrySetAsync` always takes effect immediately.
+- `StartOnceAsync` starts work in a system without request keys [at most once](guides/jobs.md#work-with-systems-that-know-no-request-keys), and
+  `PollAsync` asks until there is an answer or a deadline has passed. Both are steps, also in their names.
 - An interrupted step runs again. Create rows with [an ID from `context.StepId`](#choose-the-id-of-a-new-row). Give
   `step.IdempotencyKey` to another system, or store it in a key column.
   The key includes the step name. To send it as an HTTP header, use step names made of ASCII letters,
@@ -1033,6 +1065,7 @@ public sealed record ScanInput([StringLength(200)] string Title);
 | --- | --- |
 | Returns | `succeeded` or `partly_succeeded` |
 | Throws `PermanentJobException` | `failed` at once. The page sees the message, `Reason` and `Details` |
+| Cannot confirm the work of `StartOnceAsync` | `failed` at once with the code `outcome_unknown` |
 | Throws `PortaqorException` with `Invalid` or `Denied` | `failed` or `denied` at once. The page sees the messages of `InvalidField` and `InvalidFields` |
 | Loses a dependency or throws `PortaqorException` with `Unavailable`, or stops during shutdown | Queued again. This does not count as an attempt. After an outage it waits as long as the other side asks, or else 5 seconds that double up to 45 seconds |
 | Throws anything else, or reaches the time limit | Runs again after 10 seconds, 30 seconds, 2 minutes and 10 minutes, then `failed` |
@@ -1436,8 +1469,7 @@ p.Job<SendOrder, None>("order.send")
         {
             using var request = new HttpRequestMessage(HttpMethod.Post, "orders") { Content = JsonContent.Create(order) };
             request.Headers.Add("Idempotency-Key", step.IdempotencyKey);
-            using var answer = await context.Service("erp").SendAsync(request, stop);
-            answer.EnsureSuccessStatusCode();
+            using var answer = (await context.Service("erp").SendAsync(request, stop)).EnsureAccepted("Send order");
             await context.Webhooks.SendAsync(new OrderSent(input.OrderId), stop);
         }, cancel);
         return None.Value;
@@ -1448,7 +1480,10 @@ public sealed record OrderNumber(string Smp_Number);
 ```
 
 - Sign-ins: `ApiKey(header)`, `ClientCredentials()`, `ManagedIdentity()`, `Handler<T>()` with your `DelegatingHandler`,
-  or `None()`. Addresses and secrets are [settings](#services).
+  or `None()`. With `FromSettings()` the setting `SignIn` [chooses one of them](#services), for example a key in test and
+  a managed identity in production. Addresses and secrets are always settings.
+- A service that needs other limits than the default can say so in code:
+  `p.Service("erp", signIn, new ServiceLimits { Timeout = TimeSpan.FromMinutes(2), MaxResponseMb = 50 })`. [Settings](#services) still win.
 - Use relative addresses under the configured base URL. Keep destinations, methods and authentication
   headers in server code. Portaqor checks the destination and does not follow redirects.
 - Reuse the client provided by `context.Service(name)`. Do not dispose it.
@@ -1461,7 +1496,39 @@ public sealed record OrderNumber(string Smp_Number);
   Portaqor checks the path of keyed writes and whether it can send the body again. Your handler must keep
   the data and the meaning of any query parameters the same.
 - A service that stays unreachable gives `unavailable`, and a job tries again later.
+- Each call writes one line to the log with the service, method, status and time, for all its attempts together. The address is not
+  in it, because a path can hold names, IDs and keys as well as a query can.
 - In a `ReadOnly` operation the handler can only use GET, HEAD and marked questions. Anything else, also a [marked GET](#changes-by-get), fails before it is sent.
+
+#### Refusals of a service
+
+`EnsureAccepted` returns an answer with a status of 2xx. Any other answer ends the work in the way that its status asks for:
+
+```csharp
+p.Job<ShipmentRequest, None>("shipment.send")
+    .OnRecord("smp_order", input => input.OrderId, Privilege.Write)
+    .Allow(Rule.Baseline())
+    .Handle(async (context, input, cancel) =>
+    {
+        using var answer = (await context.Service("erp").PostAsJsonAsync("shipments", input, cancel)).EnsureAccepted("Ship order");
+        return None.Value;
+    });
+
+public sealed record ShipmentRequest(Guid OrderId);
+```
+
+| Status | A job | An operation |
+| --- | --- | --- |
+| 408, 425, 429, 502, 503, 504 | Waits and runs again, as long as the service asks with `Retry-After`. It does not count as an attempt | `unavailable` |
+| 401, 500 and the other 5xx | Counts as an attempt and runs again, so a replaced credential works without a restart of the job | `failed` |
+| 400, 403, 404, 409, 422 and the other 4xx, and 501 | `failed` at once, because the same request gets the same answer | `failed` |
+| 3xx | `failed` at once. Portaqor never follows a redirect, so correct the address in the settings or in code | `failed` |
+
+- The only text is `Ship order: the service answered 400.` The body, the address and the headers of the answer are never
+  stored, logged or shown, because a service can repeat your data or credentials in them. Read the body before the
+  call when the page needs something from it. Put no personal data into the name of the action.
+- When a 409 or a 404 means that the work is already done, look at `StatusCode` before you call it.
+- The refused answer is disposed, so its place is free for the next call.
 
 #### Questions by POST
 
@@ -1720,12 +1787,16 @@ and `Portaqor:Services:erp:Key`. The browser calls your operation and never need
 | --- | --- | --- |
 | `Url` | Required | Base address. Plain http only together with `AllowedNetworks` |
 | `AllowedNetworks` | Empty | Private networks that the service can be in |
-| `Timeout` | `00:00:30` | For each attempt |
+| `Timeout` | `00:00:30` | For each attempt, up to 10 minutes |
 | `MaxParallel` | 16 | Simultaneous calls |
 | `MaxResponseMb` | 10 | Largest answer |
+| `SignIn` | Required for `FromSettings` | `ManagedIdentity`, `ClientCredentials`, `ApiKey` or `None`. An unknown value stops the start, and so does a missing setting of the chosen type |
+| `KeyHeader` | From `FromSettings("x-api-key")` | Name of the header for `SignIn` `ApiKey` |
 | `Key` | Secret | For `ApiKey` |
 | `ClientId`, `TokenUrl`, `Scope` | | For `ClientCredentials`. `ManagedIdentity` needs `Scope`, and `ClientId` for a user-assigned identity |
 | `ClientSecret`, or `Certificate:File` and `Certificate:KeyFile` | Secret | For `ClientCredentials`, exactly one of them |
+
+[`ServiceLimits`](#outgoing-calls) in code replace the defaults of `Timeout`, `MaxParallel` and `MaxResponseMb`.
 
 ### Callers
 
@@ -2180,6 +2251,39 @@ Omit `subscriptions` to settle leases only. An expired, released or acknowledged
 affect a new claim. If a response is lost, the lease can expire and the same notification
 can return with a new lease. Check for duplicate effects in the application. Notifications expire
 independently of stream replay, after 24 hours by default.
+
+## Test host
+
+The package `Portaqor.Testing` runs your registrations in the real host, in the process of a test. See the
+[testing guide](guides/testing.md). It needs exactly its own version of `Portaqor`. Don't deploy it.
+
+`PortaqorTestHost.StartAsync(register, options, cancel)` registers the tokens for Dataverse, adds the web roles named by
+`Rule.Roles`, and starts one site `customers`.
+
+| Member of the host | Meaning |
+| --- | --- |
+| `Dataverse` | Tables, rows, contacts, faults and received requests. `Contact(name, role)` adds a contact who can sign in |
+| `Site`, `Portal` | Web roles and table permissions, and the portal that signs the tokens |
+| `PageClient(contactId)` | A page of a contact, or of a visitor without an ID |
+| `AssertNotStored(text)` | Fails when the text is in any table, whatever its case. Bytes are read as UTF-8. The message names tables and columns |
+| `Url`, `Services`, `Logs`, `ConnectionString` | The running host and its database, which goes with it |
+
+| Option | Meaning |
+| --- | --- |
+| `Prepare` | Adds tables, permissions and people before the start |
+| `Settings`, `Services`, `Map` | Added after those of the test host, so they win |
+| `Postgres` | Connection string, folder with programs or image. The default is `PORTAQOR_TESTING_POSTGRES`, then installed programs, then Docker |
+| `DataModel` | `Standard` or `Enhanced` |
+
+| Member of the page | Meaning |
+| --- | --- |
+| `CallAsync<T>(operation, input)` | The result of an operation |
+| `StartJobAsync(job, input)` | A job with `ReadAsync`, `WaitAsync(state)`, `ResultAsync<T>`, `SendAsync(input, value)`, `CancelAsync` and `FollowAsync` |
+| `FollowAsync(scope, key)` | A stream. `IsRefused` tells whether the contact may follow, and `NextAsync(name)` returns the next [event](#live-updates) |
+
+Each request has a new token and counts against the [limits](#configuration), except `WaitAsync`, which reads the database. A refusal
+throws `PageException` with `Status`, `Code` and the whole `Problem`. A job that ends in another state than the expected one, and an event
+that doesn't come within 30 seconds, throw `PortaqorTestException`.
 
 ## Large answers
 

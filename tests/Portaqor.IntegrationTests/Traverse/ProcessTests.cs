@@ -50,6 +50,27 @@ public sealed class ProcessTests(PostgresFixture postgres)
         Assert.Equal("started worker_lost started succeeded", await world.ScalarAsync("SELECT string_agg(kind, ' ' ORDER BY seq) FROM portaqor.job_timeline"));
     }
 
+    [Theory]
+    [InlineData("once found", "succeeded", "found")]
+    [InlineData("once", "failed", "outcome_unknown")]
+    public async Task A_killed_process_does_not_start_work_in_another_system_twice(string text, string state, string end)
+    {
+        await using var world = await HostWorld.StartAsync(postgres);
+        await using var first = await world.StartHostAsync();
+        // The other system has done the work, and the process dies before it stores that.
+        world.Hold("effect", attempt: 1);
+        var job = await world.StartJobAsync(first, text: text);
+        await world.ReachedAsync("effect", attempt: 1);
+        await using var second = await world.StartHostAsync();
+        await first.KillAsync();
+        await world.LostAsync(job);
+        await world.WaitForAsync(job, state);
+
+        Assert.Equal(1, world.Service.Requests.Count(request => request.Address == "/effect"));
+        Assert.Contains("confirm 2", world.Points);
+        Assert.Equal(end, await world.ScalarAsync("SELECT COALESCE(error_code, result->>'text') FROM portaqor.job"));
+    }
+
     [Fact]
     public async Task A_process_that_wakes_up_after_its_lease_changes_nothing()
     {

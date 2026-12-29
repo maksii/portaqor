@@ -21,6 +21,7 @@
 | [Files](files.md) | Handle attachments and imports |
 | [Integrations](integrations.md) | Connect webhooks, Power Automate and other systems |
 | [Power Platform](power-platform.md) | Request a review from a model-driven or canvas app, or notify a role from Power Pages Server Logic |
+| [Test your application](testing.md) | Run operations, jobs and live updates against fakes in your own tests |
 | [Local testing with Paqvilo](paqvilo.md) | Test against simulated portals and Dataverse |
 
 ## Run the service

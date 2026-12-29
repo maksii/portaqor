@@ -252,6 +252,15 @@ internal sealed record ServiceSettings
 
     public required int MaxResponseMb { get; init; }
 
+    /// <summary>The names of the limits above that are written in the settings. The code of the host cannot change these.</summary>
+    public required IReadOnlySet<string> StatedLimits { get; init; }
+
+    /// <summary>For <see cref="ServiceSignIn.FromSettings"/>, and only there. Null when it is not written.</summary>
+    public required ConfiguredSignIn? SignIn { get; init; }
+
+    /// <summary>The header for <see cref="Key"/>, when the settings choose the sign-in.</summary>
+    public required string? KeyHeader { get; init; }
+
     /// <summary>For <see cref="ServiceSignIn.ApiKey"/>.</summary>
     public required Secret Key { get; init; }
 

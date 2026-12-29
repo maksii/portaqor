@@ -1,0 +1,39 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <IsPackable>true</IsPackable>
+    <PackageId>Portaqor.Testing</PackageId>
+    <Description>Test your Portaqor application for Microsoft Power Pages without a portal or cloud. Run the real host against a simulated Dataverse and portal, call operations, and follow jobs and live updates.</Description>
+    <PackageProjectUrl>https://maksii.github.io/portaqor/guides/testing.html</PackageProjectUrl>
+    <PackageIcon>icon.png</PackageIcon>
+    <PackageReleaseNotes>https://github.com/maksii/portaqor/releases/tag/v$(Version)</PackageReleaseNotes>
+    <Authors>Portaqor contributors</Authors>
+    <Copyright>Copyright (c) 2026 Portaqor contributors</Copyright>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageTags>power-pages;dataverse;power-platform;aspnetcore;testing;integration-testing;fakes;jobs</PackageTags>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <IncludeSymbols>true</IncludeSymbols>
+    <SymbolPackageFormat>snupkg</SymbolPackageFormat>
+    <EmbedUntrackedSources>true</EmbedUntrackedSources>
+  </PropertyGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <ProjectReference Include="../Portaqor/Portaqor.csproj" />
+  </ItemGroup>
+  <!-- As in Portaqor.Admin: this package uses Portaqor internals, so it needs exactly its own version. -->
+  <Target Name="RequireMatchingPortaqor" AfterTargets="_GetProjectReferenceVersions">
+    <ItemGroup>
+      <_ProjectReferencesWithVersions Condition="'%(Filename)' == 'Portaqor'" ProjectVersion="[%(_ProjectReferencesWithVersions.ProjectVersion)]" />
+    </ItemGroup>
+  </Target>
+  <ItemGroup>
+    <None Update="README.md" Pack="true" PackagePath="/" />
+    <None Include="../../docs/images/mark.png" Pack="true" PackagePath="icon.png" />
+    <InternalsVisibleTo Include="Portaqor.IntegrationTests" />
+    <InternalsVisibleTo Include="Portaqor.Performance" />
+    <InternalsVisibleTo Include="Portaqor.TestKit" />
+    <InternalsVisibleTo Include="Portaqor.TestKit.Tests" />
+    <InternalsVisibleTo Include="Portaqor.Tests" />
+    <InternalsVisibleTo Include="SampleHost" />
+  </ItemGroup>
+</Project>

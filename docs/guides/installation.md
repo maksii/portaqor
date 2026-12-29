@@ -222,7 +222,8 @@ the same exact version of `Portaqor.Admin` and `Portaqor`.
 ### Install from NuGet.org and npm
 
 Use the default NuGet.org source for [Portaqor](https://www.nuget.org/packages/Portaqor)
-and [Portaqor.Admin](https://www.nuget.org/packages/Portaqor.Admin). With Node.js 24 or later,
+and [Portaqor.Admin](https://www.nuget.org/packages/Portaqor.Admin). For your tests there is
+[Portaqor.Testing](testing.md), in the same version. With Node.js 24 or later,
 download the matching [npm client](https://www.npmjs.com/package/portaqor) for the web file in step 10.
 The last command gives it the same filename as the GitHub download.
 
@@ -324,8 +325,7 @@ builder.AddPortaqor(p =>
 {
     p.DataverseToken(async (request, cancel) =>
     {
-        var scope = new Uri(request.Url, ".default").AbsoluteUri;
-        var token = await Credential(request.Purpose).GetTokenAsync(new TokenRequestContext([scope]), cancel);
+        var token = await Credential(request.Purpose).GetTokenAsync(new TokenRequestContext([request.Scope]), cancel);
         return new DataverseToken(token.Token, token.ExpiresOn);
     });
     p.Add<FirstModule>();

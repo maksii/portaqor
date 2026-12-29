@@ -100,7 +100,7 @@ public sealed class ChosenIdTests(PostgresFixture postgres)
 
     private sealed record World(Product Product, FakeDataverse Dataverse, FakePortal Portal) : IAsyncDisposable
     {
-        public IReadOnlyList<Portaqor.TestKit.DataverseRequest> Creates => [.. Dataverse.Requests.Writes.Where(write => write.Method == "POST" && write.Table == "smp_case")];
+        public IReadOnlyList<Portaqor.Testing.DataverseRequest> Creates => [.. Dataverse.Requests.Writes.Where(write => write.Method == "POST" && write.Table == "smp_case")];
 
         public async Task<Guid> StartJobAsync(bool asApplication, bool many, Guid? contact = null)
         {
@@ -365,7 +365,7 @@ public sealed class ChosenIdTests(PostgresFixture postgres)
         Assert.All(seen[(first, 1)], id => Assert.Equal('8', id.ToString("D", CultureInfo.InvariantCulture)[14]));
     }
 
-    private static bool IsCreate(Portaqor.TestKit.DataverseRequest request) =>
+    private static bool IsCreate(Portaqor.Testing.DataverseRequest request) =>
         request.Method == "POST" && (request.Table == "smp_case" || request.Parts.Any(part => part.Method == "POST" && part.Table == "smp_case"));
 
     /// <summary>Adds a row when the next create is on its way, before Dataverse looks at it.</summary>

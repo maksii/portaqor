@@ -30,6 +30,8 @@ internal sealed partial class JobRun(EngineServices services, JobLease lease, Fu
 
     public JobLease Lease { get; } = lease;
 
+    public required DateTimeOffset CreatedAt { get; init; }
+
     public JobStop Stop => stop();
 
     /// <summary>Set once by the engine, because the call and its run need each other.</summary>
@@ -183,7 +185,12 @@ internal sealed partial class JobRun(EngineServices services, JobLease lease, Fu
     {
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(delay, TimeSpan.Zero);
         // No input has an empty name.
-        var wait = await BeginWaitAsync("", key, delay, cancellationToken);
+        await PauseAsync(await BeginWaitAsync("", key, delay, cancellationToken), delay);
+    }
+
+    /// <summary>Queues the job for later, unless this pause is over.</summary>
+    private async Task PauseAsync(string wait, TimeSpan delay)
+    {
         await ReleaseAsync(
             services.Units.Begin(Lease), JobSql.Delay, JobSql.DelayWithProgress,
             [DbValue.Of(Lease.JobId), DbValue.Of(wait), DbValue.Of(delay), DbValue.Of((int)Call.Timings.Elapsed.TotalMilliseconds)]);
@@ -194,10 +201,7 @@ internal sealed partial class JobRun(EngineServices services, JobLease lease, Fu
     /// </summary>
     private async Task<string> BeginWaitAsync(string input, string? key, TimeSpan time, CancellationToken cancellationToken)
     {
-        // The step would be forgotten, and everything in it would run again after the wait.
-        if (_inStep.Value) throw new InvalidOperationException("Wait outside a step.");
-        if (FileId is not null && time > services.Settings.Retention.TemporaryFiles)
-            throw new InvalidOperationException($"{Call.Name} has a file, which is kept for {services.Settings.Retention.TemporaryFiles}. It cannot wait for {time}. Call ReleaseFileAsync when the file is not needed any more.");
+        CheckWait(time);
         if (key is not null)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(key);
@@ -207,6 +211,14 @@ internal sealed partial class JobRun(EngineServices services, JobLease lease, Fu
         await Call.Gate.PassAsync(cancellationToken);
         if (key is not null) return $"{input}@{key}";
         lock (_lock) return $"{input}#{_waits[input] = _waits.GetValueOrDefault(input) + 1}";
+    }
+
+    private void CheckWait(TimeSpan time)
+    {
+        // The step would be forgotten, and everything in it would run again after the wait.
+        if (_inStep.Value) throw new InvalidOperationException("Wait outside a step.");
+        if (FileId is not null && time > services.Settings.Retention.TemporaryFiles)
+            throw new InvalidOperationException($"{Call.Name} has a file, which is kept for {services.Settings.Retention.TemporaryFiles}. It cannot wait for {time}. Call ReleaseFileAsync when the file is not needed any more.");
     }
 
     /// <summary>Adds the statement that releases the job, unless the wait is over, and stops the handler when it did.</summary>

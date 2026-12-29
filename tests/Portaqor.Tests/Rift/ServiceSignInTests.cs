@@ -263,6 +263,45 @@ public sealed class ServiceSignInTests : IAsyncLifetime
         Assert.Equal("Bearer t-1", _receiver.Requests[1].Headers["Authorization"]);
     }
 
+    [Theory]
+    [InlineData("ApiKey")]
+    [InlineData("ClientCredentials")]
+    [InlineData("ManagedIdentity")]
+    [InlineData("None")]
+    public async Task A_setting_chooses_the_sign_in(string signIn)
+    {
+        (string, string?)[] settings = signIn switch
+        {
+            "ApiKey" => [("Key", "key-1")],
+            "ClientCredentials" => [("ClientId", "portaqor"), ("ClientSecret", "secret-1"), ("TokenUrl", _receiver.Url + "token")],
+            "ManagedIdentity" => [("Scope", "https://erp.example.com/.default")],
+            _ => [],
+        };
+        _receiver.Script.Always(TokenAnswer("""{"access_token":"t-1","expires_in":3600}"""), request => !request.Address.StartsWith("/orders", StringComparison.Ordinal));
+        var host = Host(ServiceSignIn.FromSettings("X-Key"), [("Url", _receiver.Url.AbsoluteUri), ("SignIn", signIn), .. settings]);
+        host.Change("IDENTITY_ENDPOINT", _receiver.Url + "msi/token");
+        host.Change("IDENTITY_HEADER", "header-1");
+
+        (await host.Client().GetAsync("orders", Token)).Dispose();
+
+        var sent = _receiver.Requests[^1].Headers;
+        Assert.Equal(
+            signIn switch { "ApiKey" => ("key-1", null), "None" => (null, null), _ => ((string?)null, "Bearer t-1") },
+            (sent.GetValueOrDefault("X-Key"), sent.GetValueOrDefault("Authorization")));
+        Assert.Equal(signIn is "ApiKey" or "None" ? 1 : 2, _receiver.Requests.Count);
+    }
+
+    [Fact]
+    public async Task The_setting_for_the_header_of_a_key_wins()
+    {
+        var host = Host(ServiceSignIn.FromSettings("X-Key"), ("Url", _receiver.Url.AbsoluteUri), ("SignIn", "ApiKey"), ("KeyHeader", "X-Other"), ("Key", "key-1"));
+
+        (await host.Client().GetAsync("orders", Token)).Dispose();
+
+        var sent = Assert.Single(_receiver.Requests).Headers;
+        Assert.Equal(("key-1", null), (sent.GetValueOrDefault("X-Other"), sent.GetValueOrDefault("X-Key")));
+    }
+
     private static Reply TokenAnswer(string json) => Reply.Status(200, json, "application/json");
 
     private static async Task SucceedsAsync(OutboundHost host)

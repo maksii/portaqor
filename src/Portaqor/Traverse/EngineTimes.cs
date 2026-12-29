@@ -41,6 +41,12 @@ internal sealed record EngineTimes
     /// <summary>How long a job is held while nobody can say whether access still exists.</summary>
     public TimeSpan HoldAccess { get; init; } = TimeSpan.FromSeconds(60);
 
+    /// <summary>While a handler asks another system again and again: a longer pause gives the worker back.</summary>
+    public TimeSpan LongPause { get; init; } = TimeSpan.FromSeconds(10);
+
+    /// <summary>How long a handler may ask with short pauses until it gives the worker back as well.</summary>
+    public TimeSpan PollInPlace { get; init; } = TimeSpan.FromSeconds(30);
+
     public TimeSpan ReportEvery { get; init; } = TimeSpan.FromSeconds(1);
 
     /// <summary>What a stopped handler gets to end by itself. Then nobody waits for it any more.</summary>

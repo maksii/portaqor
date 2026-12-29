@@ -135,7 +135,7 @@ public sealed class OracleTests
         foreach (var permission in d.Rows("powerpagecomponent").Where(row => row["powerpagecomponenttype"] is 18 && random.Next(4) == 0).Select(row => row.Id).ToList()) site.SetActive(permission, false);
         var accounts = d.Rows("account");
         foreach (var contact in rows.Contacts.Where(_ => random.Next(2) == 0))
-            d.Update("contact", contact, new { parentcustomerid = accounts.Count == 0 ? (Portaqor.TestKit.Reference?)null : new Portaqor.TestKit.Reference("account", accounts[random.Next(accounts.Count)].Id) });
+            d.Update("contact", contact, new { parentcustomerid = accounts.Count == 0 ? (Portaqor.Testing.Reference?)null : new Portaqor.Testing.Reference("account", accounts[random.Next(accounts.Count)].Id) });
     }
 
     /// <summary>
@@ -184,7 +184,7 @@ public sealed class OracleTests
                         var both = name == "enhanced";
                         var record = site.Allows(contact, Rights.Append, table, about) && (!both || site.Allows(contact, Rights.AppendTo, table, about));
                         // The oracle looks at rows that exist, so the note is there for the question.
-                        var probe = d.Add("annotation", new { subject = "note", objectid = new Portaqor.TestKit.Reference(table, about) });
+                        var probe = d.Add("annotation", new { subject = "note", objectid = new Portaqor.Testing.Reference(table, about) });
                         var allowed = record && site.Allows(contact, Rights.Create, "annotation", probe) && site.Allows(contact, Rights.AppendTo, "annotation", probe)
                             && (!both || site.Allows(contact, Rights.Append, "annotation", probe));
                         d.Delete("annotation", probe);
@@ -289,7 +289,7 @@ public sealed class OracleTests
         var before = site.Allows(contact, Rights.Write, table, row.Id) && site.Allows(contact, Rights.AppendTo, table, row.Id);
         var old = row[column];
         var accepted = await world.UpdateAsync(rules, contact, row.Id, new Dictionary<string, object?> { [column] = value }, name) is null;
-        if (!accepted) d.Update(table, row.Id, new Dictionary<string, object?> { [column] = value is { } to ? new Portaqor.TestKit.Reference(to.Table, to.Id) : null });
+        if (!accepted) d.Update(table, row.Id, new Dictionary<string, object?> { [column] = value is { } to ? new Portaqor.Testing.Reference(to.Table, to.Id) : null });
         var after = site.Allows(contact, Rights.Write, table, row.Id) && site.Allows(contact, Rights.AppendTo, table, row.Id);
         d.Update(table, row.Id, new Dictionary<string, object?> { [column] = old });
         Assert.True(!accepted || (before && after), $"{contact} changed '{column}' of {table} {row.Id} to {value}: allowed before {before}, after {after}");

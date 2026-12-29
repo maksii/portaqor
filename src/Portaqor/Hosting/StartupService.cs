@@ -77,7 +77,7 @@ internal sealed partial class StartupService(
     /// <summary>One round of all checks.</summary>
     internal Task<StartupRound> RunAsync(CancellationToken cancellationToken) => RunAsync(
         [
-            .. checks.Select(check => new StartupProbe(check.Order, check.GetType().Name, null, check.CheckAsync)),
+            .. checks.Select(check => new StartupProbe(check.Order, check.Name, null, check.CheckAsync)),
             .. from check in environmentChecks
                from environment in model.Sites.Environments
                select new StartupProbe(check.Order, check.GetType().Name, environment, (report, token) => check.CheckAsync(report, environment, token)),

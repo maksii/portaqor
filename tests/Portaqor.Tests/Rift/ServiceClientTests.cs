@@ -247,7 +247,7 @@ public sealed class ServiceClientTests : IAsyncLifetime
         var error = await FailsAsync(ErrorCode.Unavailable, () => host.Client().GetAsync("orders", Token));
 
         Assert.Contains("erp.example.com", error.Message, StringComparison.Ordinal);
-        Assert.Contains("AllowedNetworks", Assert.Single(host.Log.Lines), StringComparison.Ordinal);
+        Assert.Contains("AllowedNetworks", Assert.Single(host.Log.Lines, line => line.StartsWith("Warning: ", StringComparison.Ordinal)), StringComparison.Ordinal);
     }
 
     [Fact]
@@ -854,6 +854,80 @@ public sealed class ServiceClientTests : IAsyncLifetime
             edit(request);
             return base.SendAsync(request, cancellationToken);
         }
+    }
+
+    [Theory]
+    [InlineData(200, null)]
+    [InlineData(204, null)]
+    [InlineData(302, "ends")]
+    [InlineData(304, "ends")]
+    [InlineData(400, "ends")]
+    [InlineData(401, "failure")]
+    [InlineData(403, "ends")]
+    [InlineData(404, "ends")]
+    [InlineData(408, "waits")]
+    [InlineData(409, "ends")]
+    [InlineData(413, "ends")]
+    [InlineData(422, "ends")]
+    [InlineData(425, "waits")]
+    [InlineData(429, "waits")]
+    [InlineData(500, "failure")]
+    [InlineData(501, "ends")]
+    [InlineData(502, "waits")]
+    [InlineData(503, "waits")]
+    [InlineData(504, "waits")]
+    [InlineData(507, "failure")]
+    public async Task The_status_of_an_answer_decides_what_it_means_for_the_work(int status, string? meaning)
+    {
+        _service.Script.Always(Reply.Status(status, status is 204 or 304 ? "" : "Order 4711 of Ada, see https://erp.example.com?key=s3cret", headers: [("Location", "/elsewhere?key=s3cret"), ("Retry-After", "7")]));
+        // One slot: whoever leaves an answer open would block the next call.
+        var host = Host(ServiceSignIn.None(), ("MaxParallel", "1"));
+
+        for (var i = 0; i < 2; i++)
+        {
+            // A write is sent once, so nothing waits for a repetition here.
+            async Task AskAsync()
+            {
+                var answer = await host.Client().PostAsync("orders?name=Ada", new StringContent("1"), Token);
+                (answer.EnsureAccepted("Ship order")).Dispose();
+            }
+
+            var error = await Record.ExceptionAsync(AskAsync);
+
+            Assert.Equal(meaning, error switch
+            {
+                null => null,
+                PermanentJobException => "ends",
+                PortaqorException { Code: ErrorCode.Unavailable, RetryAfter: { TotalSeconds: 7 } } => "waits",
+                PortaqorException { Code: ErrorCode.Failed } => "failure",
+                _ => error.ToString(),
+            });
+            if (error is null) continue;
+            // Portaqor's own client reports the outage before the handler sees the answer.
+            if (status is not (429 or 502 or 503 or 504)) Assert.Equal($"Ship order: the service answered {status}.", error.Message);
+            foreach (var secret in (string[])["Ada", "4711", "s3cret", "example.com", "127.0.0.1", "elsewhere"]) Assert.DoesNotContain(secret, error.ToString(), StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public async Task One_line_in_the_log_for_each_call_never_shows_its_address()
+    {
+        foreach (var reply in (Reply[])[Reply.Busy(500, 0), Reply.Normal(), Reply.Status(404), Reply.Drop()]) _service.Script.Next(reply);
+        var host = Host(ServiceSignIn.None());
+
+        (await host.Client().GetAsync("contacts/ada%40example.com?key=s3cret", Token)).Dispose();
+        (await host.Client().PostAsync("orders?key=s3cret", new StringContent("1"), Token)).Dispose();
+        await FailsAsync(ErrorCode.Unavailable, () => host.Client().PostAsync("orders?key=s3cret", new StringContent("1"), Token));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => host.Client(host.Call(readOnly: true)).PostAsync("orders", null, Token));
+
+        var lines = host.Log.Lines.Where(line => line.StartsWith("Information: The service erp ", StringComparison.Ordinal)).ToList();
+        Assert.Collection(
+            lines,
+            line => Assert.Matches("^Information: The service erp answered GET with 200 after [0-9]+ ms.$", line),
+            line => Assert.Matches("^Information: The service erp answered POST with 404 after [0-9]+ ms.$", line),
+            line => Assert.Matches("^Information: The service erp gave no answer to POST within [0-9]+ ms.$", line));
+        Assert.DoesNotContain("s3cret", string.Join('\n', host.Log.Lines), StringComparison.Ordinal);
+        Assert.DoesNotContain("ada", string.Join('\n', lines), StringComparison.Ordinal);
     }
 
     private sealed class OwnHandler(OwnSecret secret) : DelegatingHandler

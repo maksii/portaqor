@@ -105,6 +105,8 @@ public sealed class DocExampleRunTests(PostgresFixture postgres) : IAsyncLifetim
             ["Portaqor:Site:ClientId"] = _portal.ClientId,
             ["Portaqor:Site:PublicKeys:0"] = key,
             ["Portaqor:Proxy:None"] = "true",
+            // For the example of a start check.
+            ["Archive:Folder"] = _folder,
             ["Portaqor:Services:erp:Url"] = _service.Url.AbsoluteUri,
             ["Portaqor:Services:erp:AllowedNetworks"] = "127.0.0.0/8",
         };

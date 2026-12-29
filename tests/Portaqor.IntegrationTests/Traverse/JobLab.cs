@@ -62,6 +62,8 @@ internal sealed class JobLab : IAsyncDisposable
         CheckAccessEvery = TimeSpan.FromSeconds(0.5),
         AccessTimeLimit = TimeSpan.FromSeconds(1),
         HoldAccess = TimeSpan.FromSeconds(1.5),
+        LongPause = TimeSpan.FromSeconds(0.5),
+        PollInPlace = TimeSpan.FromSeconds(1),
         ReportEvery = TimeSpan.FromSeconds(0.5),
         Grace = TimeSpan.FromSeconds(0.5),
         ShutdownLimit = TimeSpan.FromSeconds(2),

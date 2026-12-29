@@ -4,7 +4,7 @@ using Portaqor.Calls;
 using Portaqor.Tether;
 using Portaqor.TestKit;
 using Portaqor.Threshold;
-using Reference = Portaqor.TestKit.Reference;
+using Reference = Portaqor.Testing.Reference;
 
 namespace Portaqor.IntegrationTests.Tether;
 
@@ -248,6 +248,32 @@ public sealed class WriteTests : IAsyncLifetime
 
         await call.Record.UnlinkAsync("smp_case_tag", tag, Token);
         Assert.False(await IsLinkedAsync());
+    }
+
+    [Fact]
+    public async Task Removing_a_link_that_does_not_exist_succeeds()
+    {
+        var call = await RecordCallAsync();
+        var tag = Dataverse.Add("smp_tag", new { smp_name = "Urgent" });
+        var missing = Fault.Error(404, "0x80040217", "The link does not exist.");
+
+        // Both answers that Dataverse can have for it.
+        await call.Record.UnlinkAsync("smp_case_tag", tag, Token);
+        Dataverse.Faults.Next(missing);
+        await call.Record.UnlinkAsync("smp_case_tag", tag, Token);
+        Dataverse.Delete("smp_tag", tag);
+        await call.Record.UnlinkAsync("smp_case_tag", tag, Token);
+
+        // The same answer about a link that is there, for example to somebody who may not see one of the rows, stays a failure.
+        tag = Dataverse.Add("smp_tag", new { smp_name = "Late" });
+        await call.Record.LinkAsync("smp_case_tag", tag, Token);
+        Dataverse.Faults.Next(missing);
+        Assert.Equal(ErrorCode.Denied, (await Assert.ThrowsAsync<PortaqorException>(() => call.Record.UnlinkAsync("smp_case_tag", tag, Token))).Code);
+        Dataverse.Faults.Next(Fault.Error(403, "0x80042f09", "Principal lacks prvAppendTo."));
+        Assert.Equal(ErrorCode.Denied, (await Assert.ThrowsAsync<PortaqorException>(() => call.Record.UnlinkAsync("smp_case_tag", tag, Token))).Code);
+        // So does a row that does not exist itself.
+        var application = call.AsApplication("test");
+        Assert.Equal(ErrorCode.Denied, (await Assert.ThrowsAsync<PortaqorException>(() => application.UnlinkAsync(new("smp_case", Guid.NewGuid()), "smp_case_tag", new("smp_tag", tag), Token))).Code);
     }
 
     // Create -----------------------------------------------------------------------------------------------------------

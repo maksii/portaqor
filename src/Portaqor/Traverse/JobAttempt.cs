@@ -56,7 +56,7 @@ internal sealed partial class JobAttempt : IDisposable
         _leaseSince = claimedAt;
         _startedAt = services.Time.GetTimestamp();
         Lease = new JobLease(job.Id, job.Attempt, instance);
-        _run = new JobRun(services, Lease, () => WhyStopped) { FileId = job.FileId };
+        _run = new JobRun(services, Lease, () => WhyStopped) { FileId = job.FileId, CreatedAt = job.CreatedAt };
         _gaveUp = new Bell(services.Time);
     }
 
@@ -411,7 +411,7 @@ internal sealed partial class JobAttempt : IDisposable
     private AttemptEnd Fail(Exception error) => error switch
     {
         JobLostException => IsLeaseOver ? new AttemptEnd.GivenBack("database", TimeSpan.Zero) { Error = error } : new AttemptEnd.Lost { Error = error },
-        PermanentJobException => new AttemptEnd.Finished("failed", "failed", Detail: AttemptEnd.Explain("message", error.Message, _services.Redactor, PageFailure.Of(error))) { Error = error },
+        PermanentJobException { Code: var code } => new AttemptEnd.Finished("failed", code ?? "failed", Detail: AttemptEnd.Explain("message", error.Message, _services.Redactor, PageFailure.Of(error))) { Error = error },
         PortaqorException { Code: ErrorCode.Invalid, Fields: { Count: > 0 } fields } refused =>
             new AttemptEnd.Finished("failed", "invalid", Detail: AttemptEnd.Refuse(Explain(refused), fields, _services.Redactor, PageFailure.Of(refused))) { Error = error },
         PortaqorException { Code: ErrorCode.Invalid } => new AttemptEnd.Finished("failed", "invalid", Detail: Describe(error)) { Error = error },

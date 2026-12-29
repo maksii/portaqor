@@ -4,6 +4,8 @@
 
 ### New
 
+- [Test your application](docs/guides/testing.md) with the new package `Portaqor.Testing`. It runs your registrations in the real host
+  against a fake Dataverse and portal, with a page client for operations, jobs and live updates, and with or without Docker.
 - [Tell pages when somebody opens or leaves a form](docs/guides/presence.md#keep-the-count-current) with
   `TrackPresence(announceChanges: true)` and the client handler `onPresence`. Tabs, reconnects and planned stream ends stay silent.
 - Register reads for people who may write with [`RequiresAlso`](docs/guides/permissions.md#read-only-for-people-who-may-write).
@@ -31,6 +33,9 @@
 - Let a job [go on without an answer](docs/contracts.md#waiting-for-input) with `TryWaitForAsync`, which returns null at the
   deadline, or continue later with `DelayAsync`. Neither holds a worker or repeats finished steps.
 - Give a wait a [key](docs/contracts.md#waiting-for-input) when a job can skip an earlier one, so it never takes the old answer.
+- Start work in a system without request keys at most once with [`StartOnceAsync`](docs/guides/jobs.md#work-with-systems-that-know-no-request-keys):
+  after a lost answer or worker the job only looks for the work, and otherwise ends with `outcome_unknown`. `PollAsync` asks another system until it
+  answers, with a deadline that a restart does not move and without holding a worker during long pauses.
 - Clean up after a job however it ends, also after a lost worker, a cancellation or a missed deadline, with
   [`OnEnded`](docs/guides/jobs.md#clean-up-after-the-end). `NotifyStarter` tells the contact who started it, and `context.StopReason` tells a
   running handler whether the job goes on.
@@ -62,6 +67,13 @@
   unreachable Dataverse no longer makes the container unhealthy.
 - Keep `OneAtATime`, `TryWaitForAsync` and presence changes correct [during a rolling upgrade](docs/guides/upgrade.md#check-compatibility),
   while older hosts still store jobs and hold pages.
+- Handle the refusal of an outside service with one call, [`answer.EnsureAccepted("Ship order")`](docs/contracts.md#refusals-of-a-service).
+  A refusal ends a job at once, an outage lets it wait, and nothing of the answer or the address is stored.
+- Choose the sign-in of a service [by setting](docs/contracts.md#services) with `ServiceSignIn.FromSettings()`, and give its limits in code
+  with `ServiceLimits`. Settings still win.
+- Check your own settings and dependencies at the start and in `check` with [`p.StartCheck<T>()`](docs/contracts.md#check-your-own-settings).
+- See each outgoing call in the log with its service, method, status and time, without its address.
+- Read when a job was started with `context.CreatedAt`, and get the scope for a `TokenCredential` from `request.Scope`.
 - Decide what a page offers after a failed call with [`error.outcome` and `error.action`](src/client/README.md#errors). `not_done` is certain, also when
   the token could not be read, and a lost answer stays `unknown` when a repetition is refused.
 - Wait for the ID of a job whose start got no answer with [`resumeJob(name, { wait: true, signal })`](src/client/README.md#resume-a-job), and list

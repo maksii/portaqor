@@ -101,6 +101,9 @@ internal interface IJobRun
 
     int Attempt => Lease.Attempt;
 
+    /// <summary>When the job was stored.</summary>
+    DateTimeOffset CreatedAt { get; }
+
     /// <summary>Why the handler is asked to stop.</summary>
     JobStop Stop { get; }
 
@@ -109,6 +112,15 @@ internal interface IJobRun
     /// (<see cref="CallState.InUnitOfWorkAsync"/>) and stores the result with it.
     /// </summary>
     Task<TValue> StepAsync<TValue>(string name, Func<StepContext, CancellationToken, Task<TValue>> run, CancellationToken cancellationToken);
+
+    /// <summary>As <see cref="WorkContext"/> describes it. <c>confirm</c> says whether it found the work, and what.</summary>
+    Task<TValue> StartOnceAsync<TValue>(
+        string name, Func<StepContext, CancellationToken, Task<TValue>> start, Func<StepContext, CancellationToken, Task<(bool IsFound, TValue Value)>> confirm,
+        TimeSpan confirmFor, CancellationToken cancellationToken);
+
+    /// <summary>As <see cref="JobContext"/> describes it. <c>none</c> is stored as the result when the deadline has passed.</summary>
+    Task<TValue> PollAsync<TValue>(
+        string name, Func<CancellationToken, Task<(bool IsFound, TValue Value)>> probe, Backoff every, TimeSpan deadline, TValue none, CancellationToken cancellationToken);
 
     /// <summary>As <see cref="JobContext.ReleaseFileAsync"/> describes it.</summary>
     Task ReleaseFileAsync(CancellationToken cancellationToken);
