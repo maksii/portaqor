@@ -4,7 +4,7 @@ import net from 'node:net';
 import { isDeepStrictEqual } from 'node:util';
 import { contactId, organizations, portals, signingKeys } from './model.mjs';
 
-export const local = (port, scheme = 'http') => `${scheme}://127.0.0.1${port === 80 ? '' : `:${port}`}`;
+export const local = (port, scheme = 'http') => `${scheme}://127.0.0.1${port === 80 ? '' : ':' + port}`;
 
 const OFFSETS = {
   backend: 0, customers: 1, partners: 2, suppliers: 3, control: 5, main: 10, mainTls: 11, mainTds: 12,
@@ -47,14 +47,15 @@ export function describe(ports, selected = Object.keys(organizations), backend =
     organizations: Object.fromEntries(selected.map((key) => {
       const { tenantId, organizationId, identities, staff, adminApp, people, portals: members } = organizations[key];
       const [first] = members;
+      const staffOrigin = local(ports[`${key}Tls`], 'https');
       return [key, {
         tenantId, organizationId,
         dataverse: local(ports[key]),
         managedIdentity: `${local(ports[key])}/metadata/identity/oauth2/token`,
-        staffAuthority: `${local(ports[`${key}Tls`], 'https')}/${tenantId}/v2.0`,
+        staffAuthority: `${staffOrigin}/${tenantId}/v2.0`,
         certificateAuthority: `${local(ports[first])}/_sim/api/dataverse/certificate`,
         identities: Object.fromEntries(identities.map((identity) => [identity.key, identity.clientId])),
-        adminClientId: adminApp?.appId,
+        ...(adminApp ? { adminClientId: adminApp.appId } : {}),
         staff: Object.fromEntries(staff.map((user) => [user.key, user.objectId])),
         contacts: Object.fromEntries(people.map((person) => [person.key, contactId(person.n)])),
         portals: Object.fromEntries(members.map((name) => [name, {
@@ -111,7 +112,6 @@ export function fixture(value) {
   const ports = portsOf(prefix, main ? portOf(main.dataverse) : undefined);
   const sample = describe(ports, selected, backendOf(value.backend));
   for (const key of selected) copyPublicKeys(sample.organizations[key], value.organizations[key]);
-  // Serialization omits optional fields such as the second organization's admin client.
-  if (!isDeepStrictEqual(value, JSON.parse(JSON.stringify(sample)))) throw invalid();
+  if (!isDeepStrictEqual(value, sample)) throw invalid();
   return sample;
 }

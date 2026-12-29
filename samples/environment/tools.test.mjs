@@ -37,10 +37,12 @@ test('the control address runs registered commands only', () => {
 test('the description keeps selected organizations, a custom port, backend and public keys', async (t) => {
   const temp = folder(t);
   const fixture = describe(portsOf('119', '80'), ['main', 'second'], 'http://localhost:8109');
+  assert.equal(typeof fixture.organizations.main.adminClientId, 'string');
+  assert.equal(Object.hasOwn(fixture.organizations.second, 'adminClientId'), false);
   fixture.organizations.second.portals.field.publicKeys = { a: portalKey(path.join(temp, 'keys', 'a.pem')) };
   for (const value of [fixture, describe(portsOf('93'), ['second'])]) {
     const actual = await fromFile(path.join(temp, 'environment.json'), value);
-    assert.deepEqual(JSON.parse(JSON.stringify(actual)), JSON.parse(JSON.stringify(value)));
+    assert.deepEqual(actual, value);
   }
 });
 
@@ -55,6 +57,7 @@ test('a modified description cannot supply new request destinations or identitie
     (f) => { f.organizations.main.staffAuthority = 'https://example.invalid'; },
     (f) => { f.organizations.main.portals.customers.origin = 'http://127.0.0.1:9999'; },
     (f) => { f.organizations.main.identities.pages = 'not-an-identity'; },
+    (f) => { f.organizations.second.adminClientId = null; },
     (f) => { f.organizations.second.portals.field.publicKeys = { other: 'not-a-key' }; },
     (f) => { f.organizations.constructor = {}; },
   ]) {
