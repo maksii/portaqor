@@ -1,8 +1,8 @@
 import { asRecord, codeOf, invalid, isJson, PortaqorError, problemError, readError } from './errors.ts';
 import { now, orAborted, since, sleep, times, type Moment } from './time.ts';
 import type { TokenSource } from './token.ts';
-import type { Upload } from './types.ts';
 import { randomText } from './token.ts';
+import { sendFile, type UploadProgress } from './upload.ts';
 import { version } from './version.ts';
 
 export interface Request {
@@ -23,8 +23,7 @@ export interface Request {
   uncertain?: boolean;
   /** True from the send to the answer, false after a refusal, missing before the first send. */
   pending?: boolean;
-  /** Sends the file instead of `fetch`, which cannot tell how much has left. */
-  upload?: Upload | undefined;
+  onUploadProgress?: UploadProgress | undefined;
 }
 
 /** Reads an answer. It also gets the key that the call was sent with. */
@@ -34,7 +33,7 @@ export interface CallLimits {
   signal?: AbortSignal | undefined;
   /** Seconds without an answer after which the call counts as lost. */
   timeout?: number | undefined;
-  upload?: Upload | undefined;
+  onUploadProgress?: UploadProgress | undefined;
 }
 
 /** A call whose key is used again when the same content is sent once more before its end is known. */
@@ -54,6 +53,8 @@ export class Transport {
   readonly #tokens: TokenSource | undefined;
   #stop = new AbortController();
   #open: OpenCall[] = [];
+  /** Calls with a file that have not ended. */
+  uploads = 0;
 
   constructor(base: string, information: string | undefined, tokens: TokenSource | undefined) {
     this.#base = base;
@@ -79,8 +80,10 @@ export class Transport {
     limits.signal?.throwIfAborted();
     this.validateKey(request.key, request.jobKey);
     const open = request.json !== undefined && request.key === undefined ? this.#takeKey(request) : undefined;
-    if (request.file) request.upload = limits.upload;
-    const sent = request.upload?.begin();
+    if (request.file) {
+      request.onUploadProgress = limits.onUploadProgress;
+      this.uploads++;
+    }
     let keep = false;
     try {
       request.key ??= open?.key;
@@ -103,7 +106,7 @@ export class Transport {
       }
       throw error;
     } finally {
-      sent?.();
+      if (request.file) this.uploads--;
       if (open) {
         open.running--;
         if (keep) open.touched = now();
@@ -128,7 +131,8 @@ export class Transport {
           signal.throwIfAborted();
         }
         request.pending = true;
-        response = await (request.upload?.send ?? fetch)(this.#base + request.path, {
+        const url = this.#base + request.path;
+        const init: RequestInit = {
           ...content,
           mode: 'cors',
           // No `cache` here: Chromium would then also ask for permission (CORS) before every single call.
@@ -136,7 +140,9 @@ export class Transport {
           credentials: 'omit',
           redirect: 'error',
           signal,
-        });
+        };
+        response = await (request.file && request.onUploadProgress
+          ? sendFile(url, init, request.file, request.onUploadProgress) : fetch(url, init));
       } catch {
         signal.throwIfAborted();
         throw unreachable();

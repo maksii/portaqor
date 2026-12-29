@@ -83,6 +83,8 @@
 - Let a mounted view [read again after a failure](src/client/README.md#mount-a-page-or-component) with `retryRead`, and limit how often it reads with
   `minInterval`. The last change always leads to a read.
 - Send only the newest value of a draft with [`view.latest`](src/client/README.md#mount-a-page-or-component), one call at a time.
+- Show [how much of a file has left](src/client/README.md#show-the-progress-of-an-upload) with `onUploadProgress`, and warn before a page is left while
+  `client.uploading` is true.
 
 ### Fixed
 

@@ -76,18 +76,11 @@ export interface WorkOptions extends CallOptions {
    * again; otherwise the client makes and keeps the key.
    */
   key?: string | undefined;
-  /** Tells how much of the file has been sent. Made by `trackUpload` of `portaqor/extras`. */
-  upload?: Upload | undefined;
-}
-
-/** An upload that a page can watch, from `trackUpload` of `portaqor/extras`. */
-export interface Upload {
-  /** True from the start of a call with a file to its end, also while it is repeated. */
-  readonly running: boolean;
-  /** The client calls this when a call starts, and the returned function when it ends. */
-  begin(): () => void;
-  /** The client calls this in place of `fetch`. */
-  send(url: string, init: RequestInit): Promise<Response>;
+  /**
+   * Called while the file is sent, with the bytes of the file that have left and its size. After a lost connection the file is sent again
+   * and the values start again.
+   */
+  onUploadProgress?: ((sent: number, total: number) => void) | undefined;
 }
 
 /** State of a job. The last five are final. */

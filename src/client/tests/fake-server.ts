@@ -89,6 +89,8 @@ export class Fake {
   tokenRequests: URLSearchParams[] = [];
   tokenAnswer: ((form: URLSearchParams) => Answer | undefined | Promise<Answer | undefined>) | undefined;
   tokenDelay = 0;
+  /** Milliseconds between two parts of a body that arrives, so that an upload takes time. */
+  uploadDelay = 0;
   /** Paths that were asked from the portal. */
   visits: string[] = [];
   /** Further paths of the portal, for browser tests. */
@@ -183,7 +185,7 @@ export class Fake {
     serve: (call: Call, response: ServerResponse) => Promise<Answer | undefined>,
   ): Promise<void> => {
     try {
-      const answer = await serve(await readCall(request), response);
+      const answer = await serve(await readCall(request, this.uploadDelay), response);
       if (!answer || answer.hang) {
         return;
       }
@@ -291,10 +293,11 @@ function address(server: Server): string {
   return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 }
 
-async function readCall(request: IncomingMessage): Promise<Call> {
+async function readCall(request: IncomingMessage, delay: number): Promise<Call> {
   const chunks: Buffer[] = [];
   for await (const chunk of request) {
     chunks.push(chunk as Buffer);
+    if (delay) await new Promise(done => setTimeout(done, delay));
   }
   const body = Buffer.concat(chunks).toString('utf8');
   const parts = [...body.matchAll(/Content-Disposition: form-data; name="([^"]*)"/g)].map(match => match[1] ?? '');

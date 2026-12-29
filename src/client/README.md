@@ -190,9 +190,10 @@ and `version`. For that host, use the [editor above](#mount-a-page-or-component)
 
 | Method | Result |
 | --- | --- |
-| `run(name, input, { file, key, signal, timeout })` | Result of the operation |
+| `run(name, input, { file, key, signal, timeout, onUploadProgress })` | Result of the operation |
 | `download(name, input, { signal, timeout })` | A `File` for `saveFile(file)` |
-| `startJob(type, input, { file, key, signal, timeout, remember })` | A [`Job`](#jobs) |
+| `startJob(type, input, { file, key, signal, timeout, onUploadProgress, remember })` | A [`Job`](#jobs) |
+| `uploading` | True while a call [sends a file](#show-the-progress-of-an-upload) or waits for its answer |
 | `job(id, key)` | A job that was started before. Sends nothing |
 | `resumeJob(name, { wait, signal, onPending })`, `forgetJob(name, job)` | [Recover a named job](#resume-a-job) or forget its handle |
 | `rememberedJobs()` | Names of the jobs that this tab remembers. Sends nothing |
@@ -668,6 +669,30 @@ tells pages following the case when its files change. Each page reads the list w
     onReady: read, onChanged: read, onReset: read, onRefused: unavailable, onEnd: unavailable,
   });
 </script>
+```
+
+### Show the progress of an upload
+
+```js
+const progress = document.querySelector('progress');
+await client.run('case.files.upload', { caseId }, {
+  file,
+  onUploadProgress(sent, total) {
+    progress.max = total;
+    progress.value = sent;
+  },
+});
+```
+
+The values count the bytes of the file that have left the browser. The server still has to check and store them after the last one. A lost connection
+sends the file again, so the values start again. In Node, and on a page with the same origin as Portaqor, only the end is told.
+
+`client.uploading` is true from the start of a call with a file until it has succeeded, failed or been aborted. Use it to warn before the page is left:
+
+```js
+addEventListener('beforeunload', event => {
+  if (client.uploading) event.preventDefault();
+});
 ```
 
 Downloads arrive as `application/octet-stream`. Do not show a file's content in the page or a frame, or it runs with the rights of

@@ -467,3 +467,36 @@ test('an outcome_unknown answer to an automatic retry settles the key for the ne
   assert.equal(keys[0], keys[1]);
   assert.notEqual(keys[1], keys[2]);
 });
+
+test('an upload shows that it runs until it has succeeded, failed or been aborted', async () => {
+  const client = connect();
+  const file = new Blob(['hello']);
+  const values: [number, number][] = [];
+  let during: boolean | undefined;
+  fake.operations['upload'] = () => { during = client.uploading; return { json: 1 }; };
+  assert.equal(client.uploading, false);
+  await client.run('upload', {}, { file, onUploadProgress: (sent, total) => values.push([sent, total]) });
+  assert.deepEqual([during, client.uploading], [true, false]);
+  // Without the API of a browser only the end is known.
+  assert.deepEqual(values, [[5, 5]]);
+
+  fake.operations['upload'] = () => problem(413, 'too_large');
+  await assert.rejects(client.run('upload', {}, { file }), fails('too_large'));
+  assert.equal(client.uploading, false);
+
+  fake.operations['upload'] = () => ({ hang: true });
+  const controller = new AbortController();
+  const aborted = assert.rejects(client.run('upload', {}, { file, signal: controller.signal }));
+  assert.equal(client.uploading, true);
+  controller.abort();
+  await aborted;
+  assert.equal(client.uploading, false);
+
+  // A call without a file is no upload, and a job with one is.
+  fake.operations['x'] = () => { during = client.uploading; return { json: 1 }; };
+  await client.run('x');
+  assert.equal(during, false);
+  fake.onStart = () => { during = client.uploading; return { status: 202, json: { id: ada } }; };
+  await client.startJob('case.import', {}, { file });
+  assert.equal(during, true);
+});

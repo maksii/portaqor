@@ -138,6 +138,11 @@ export class Client extends EventTarget {
     return result as TResult | undefined;
   }
 
+  /** True while a call with a file runs, also while it is repeated. Warn in `beforeunload` when the user would lose it. */
+  get uploading(): boolean {
+    return this.#transport.uploads > 0;
+  }
+
   /** Runs an operation that returns a file. Give the result to {@link saveFile}. */
   async download(name: string, input?: unknown, options: CallOptions = {}): Promise<File> {
     return this.#work(`/operations/${checkName(name)}`, input, options, readFile, '*/*');
