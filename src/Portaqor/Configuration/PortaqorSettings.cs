@@ -211,7 +211,7 @@ internal sealed record WorkerSettings
 
 internal sealed record LiveSettings
 {
-    /// <summary>When set, also caps explicit scope ages on streams and polls.</summary>
+    /// <summary>Zero to one hour. When set, replaces the default 30-second ceiling and also caps explicit scope ages.</summary>
     public TimeSpan? MaxDecisionAge { get; init; }
 
     public required TimeSpan RecheckEvery { get; init; }

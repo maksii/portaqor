@@ -32,6 +32,9 @@ internal sealed class FollowedTopic(Question question)
     /// <summary>For a scope with its own interval. Zero while the rule has not allowed this subscription.</summary>
     public long RecheckAt { get; set; }
 
+    /// <summary>The last invalidation observed before this scope grant was requested.</summary>
+    public long Version { get; set; }
+
     /// <summary>Scoped audience messages require both the scope and the contact permission.</summary>
     public bool IsAudience { get; init; }
 
@@ -53,7 +56,7 @@ internal sealed class FollowedTopic(Question question)
     {
         if (!IsAudience || answer.Answer != ScopeAnswer.Allowed) return answer;
         return contact.Answer == ScopeAnswer.Allowed
-            ? new TopicAnswer(ScopeAnswer.Allowed, Topics.Audience(site, Question.Scope!.Name, Question.Key))
+            ? answer with { Address = Topics.Audience(site, Question.Scope!.Name, Question.Key), Broadcast = null, Audience = null }
             : new TopicAnswer(contact.Answer, null, Reason: contact.Reason);
     }
 }

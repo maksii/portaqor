@@ -298,7 +298,7 @@ internal static partial class SettingsLoader
     {
         var settings = new LiveSettings
         {
-            MaxDecisionAge = section.Has("MaxDecisionAge") ? section.Duration("MaxDecisionAge", TimeSpan.FromSeconds(30), TimeSpan.Zero, TimeSpan.FromSeconds(30)) : null,
+            MaxDecisionAge = section.Has("MaxDecisionAge") ? section.Duration("MaxDecisionAge", TimeSpan.FromSeconds(30), TimeSpan.Zero, TimeSpan.FromHours(1)) : null,
             RecheckEvery = section.Duration("RecheckEvery", TimeSpan.FromSeconds(28), Second, TimeSpan.FromSeconds(28)),
             StreamDuration = section.Duration("StreamDuration", TimeSpan.FromSeconds(200), Second, TimeSpan.FromHours(1)),
             StreamsPerContact = section.Number("StreamsPerContact", 10),

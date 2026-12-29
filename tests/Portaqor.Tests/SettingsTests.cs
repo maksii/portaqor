@@ -47,7 +47,7 @@ public sealed class SettingsTests
 
     [Theory]
     [InlineData("Decisions:MaxRecordAge", "00:00:00", "01:00:01")]
-    [InlineData("Live:MaxDecisionAge", "00:00:30", "00:00:31")]
+    [InlineData("Live:MaxDecisionAge", "00:30:00", "01:00:01")]
     [InlineData("Live:RecheckEvery", "00:00:01", "00:00:00")]
     [InlineData("Live:RecheckEvery", "00:00:28", "00:00:29")]
     public void Record_and_live_limits_are_bounded(string name, string good, string bad)
