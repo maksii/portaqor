@@ -8,20 +8,7 @@ internal static class RegistrationNotes
     public static IEnumerable<string> Of(PortaqorModel model)
     {
         if (model.Registrations.Disabled is { Count: > 0 } disabled) yield return $"Portaqor:Disabled switches off: {string.Join(", ", disabled)}.";
-        foreach (var call in model.Registrations.Calls.OrderBy(call => call.Label, StringComparer.Ordinal))
-        {
-            var data = call.Data;
-            if (call.Public?.Limits is { } limits)
-            {
-                yield return $"{call.Label} is public. Limits: {limits.BodyKb} KB, {limits.Seconds} s, {limits.PerAddressPerMinute} a minute for each address, "
-                    + $"{limits.PerReferencePerHour} an hour for each reference. Rule: {data.Rule}.";
-            }
-
-            // Nobody checks this ID, so the reason must hold.
-            if (data.Target is TargetKind.None && call.Input.HasId) yield return $"{call.Label} has no record, but its input has an ID that nothing checks. Its reason: {data.Reason}";
-            if (IsOpen(data) is { } open) yield return open;
-            if (Also(data) is { } also) yield return also;
-        }
+        foreach (var note in Calls(model.Registrations)) yield return note;
 
         if (model.Registrations.ContactCards is { } cards)
             yield return $"Every handler can read {string.Join(", ", cards.Columns.Order(StringComparer.Ordinal))} of every contact with Contacts.DescribeAsync. Each one decides what a caller may see.";
@@ -35,18 +22,39 @@ internal static class RegistrationNotes
             yield return $"PostgreSQL keeps the input and result of these jobs for {model.Settings.Retention.Jobs} after they end: {string.Join(", ", kept)}. Add DiscardData where they have personal data.";
 
         // A live scope sends the events and messages of a row to everybody who passes its rule.
-        foreach (var scope in model.Registrations.Scopes.Values.OrderBy(scope => scope.Name, StringComparer.Ordinal))
+        foreach (var data in model.Registrations.Scopes.Values.OrderBy(scope => scope.Name, StringComparer.Ordinal).Select(scope => scope.Data))
         {
-            if (IsOpen(scope.Data) is { } open) yield return open;
-            if (Also(scope.Data) is { } also) yield return also;
+            if (IsOpen(data) is { } open) yield return open;
+            if (Also(data) is { } also) yield return also;
+        }
+    }
+
+    private static IEnumerable<string> Calls(Registrations registrations)
+    {
+        foreach (var call in registrations.Calls.OrderBy(call => call.Label, StringComparer.Ordinal))
+        {
+            var data = call.Data;
+            if (call.Public?.Limits is { } limits)
+            {
+                yield return $"{call.Label} is public. Limits: {limits.BodyKb} KB, {limits.Seconds} s, {limits.PerAddressPerMinute} a minute for each address, "
+                    + $"{limits.PerReferencePerHour} an hour for each reference. Rule: {data.Rule}.";
+            }
+
+            // Nobody checks this ID, so the reason must hold.
+            if (data.Target is TargetKind.None && call.Input.HasId) yield return $"{call.Label} has no record, but its input has an ID that nothing checks. Its reason: {data.Reason}";
+            if (IsOpen(data) is { } open) yield return open;
+            if (Also(data) is { } also) yield return also;
         }
     }
 
     /// <summary>The handler does not use these rights, so nothing else in the registration shows who is refused.</summary>
-    private static string? Also(DataRules data) =>
-        (data.Also & ~data.Named) is not Privilege.None and var also
-            ? $"{data.Label} also requires {also} on the row of '{data.Table}'. The handler gets no right from it.{(PassWithout(data.Rule) is { } open ? $" Whoever passes {open} needs no such right." : "")}"
-            : null;
+    private static string? Also(DataRules data)
+    {
+        var also = data.Also & ~data.Named;
+        if (also is Privilege.None) return null;
+        var bypass = PassWithout(data.Rule) is { } open ? $" Whoever passes {open} needs no such right." : "";
+        return $"{data.Label} also requires {also} on the row of '{data.Table}'. The handler gets no right from it.{bypass}";
+    }
 
     /// <summary>A part of "any" that is the same for every privilege.</summary>
     private static Rule? PassWithout(Rule rule) => rule switch

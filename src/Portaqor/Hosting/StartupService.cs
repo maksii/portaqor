@@ -134,7 +134,7 @@ internal sealed partial class StartupService(
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            report.Waiting($"{probe.Name} did not finish within {duration.TotalSeconds} {(duration.TotalSeconds == 1 ? "second" : "seconds")}.");
+            report.Waiting($"{probe.Name} did not finish within {duration.TotalSeconds} {(duration == TimeSpan.FromSeconds(1) ? "second" : "seconds")}.");
         }
         catch (PortaqorException exception) when (exception.Code is ErrorCode.Unavailable)
         {

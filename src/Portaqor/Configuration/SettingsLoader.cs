@@ -367,9 +367,9 @@ internal static partial class SettingsLoader
     /// <summary>What the host registers for a service, as far as the settings do not say it. Wrong values are problems, also when a setting wins.</summary>
     public static ServiceSettings WithLimits(ServiceSettings settings, ServiceLimits limits, string label, List<string> problems)
     {
-        if (limits.Timeout is { } timeout && (timeout < Second || timeout > LongestService)) problems.Add($"{label}: the limit Timeout must be from {Second:c} to {LongestService:c}.");
-        if (limits.TokenTimeout is { } patience && (patience < Second || patience > LongestService)) problems.Add($"{label}: the limit TokenTimeout must be from {Second:c} to {LongestService:c}.");
-        if (limits.TokenReuse is { } reuse && (reuse < TimeSpan.Zero || reuse > TimeSpan.FromDays(1))) problems.Add($"{label}: the limit TokenReuse must be from zero to one day.");
+        if (limits.Timeout < Second || limits.Timeout > LongestService) problems.Add($"{label}: the limit Timeout must be from {Second:c} to {LongestService:c}.");
+        if (limits.TokenTimeout < Second || limits.TokenTimeout > LongestService) problems.Add($"{label}: the limit TokenTimeout must be from {Second:c} to {LongestService:c}.");
+        if (limits.TokenReuse < TimeSpan.Zero || limits.TokenReuse > TimeSpan.FromDays(1)) problems.Add($"{label}: the limit TokenReuse must be from zero to one day.");
         if (limits.MaxRetries is < 0 or > 5) problems.Add($"{label}: the limit MaxRetries must be from 0 to 5.");
         if (limits.MaxParallel is < 1 or > MostParallel) problems.Add($"{label}: the limit MaxParallel must be from 1 to {MostParallel}.");
         if (limits.MaxResponseMb is < 1 or > LargestResponseMb) problems.Add($"{label}: the limit MaxResponseMb must be from 1 to {LargestResponseMb}.");
@@ -459,19 +459,7 @@ internal static partial class SettingsLoader
         var steps = new List<PathStep>();
         foreach (var step in section.Items("Steps"))
         {
-            var where = new List<PathCondition>();
-            foreach (var text in step.Texts("Where"))
-            {
-                try
-                {
-                    where.Add(PathConditionParser.Parse(text));
-                }
-                catch (FormatException exception)
-                {
-                    step.Problem("Where", $"'{text}' {exception.Message}");
-                }
-            }
-
+            var where = PathConditions(step);
             var via = step.Text("Via", required: true) ?? "";
             if (via.Length > 0 && !Names.IsRelationship(via)) step.Problem("Via", "must be a lookup column or the name of a many-to-many relationship.");
             // Not needed, but it makes a path easier to read. It must then be true.
@@ -483,6 +471,14 @@ internal static partial class SettingsLoader
 
         if (steps.Count == 0) section.Problem("Steps", "is required: the joins from the contact to the target.");
         else if (steps[^1].To != target) section.Problem("Steps", $"must end at the target '{target}', not at '{steps[^1].To}'.");
+        var allows = Privileges(section);
+
+        section.Finish();
+        return new AccessPathSettings(name, section.Path, target, steps, allows);
+    }
+
+    private static Privilege Privileges(SettingsReader section)
+    {
         var allows = Privilege.None;
         foreach (var text in section.Texts("Allows", required: true))
         {
@@ -500,8 +496,25 @@ internal static partial class SettingsLoader
             allows |= privilege;
         }
 
-        section.Finish();
-        return new AccessPathSettings(name, section.Path, target, steps, allows);
+        return allows;
+    }
+
+    private static List<PathCondition> PathConditions(SettingsReader step)
+    {
+        var where = new List<PathCondition>();
+        foreach (var text in step.Texts("Where"))
+        {
+            try
+            {
+                where.Add(PathConditionParser.Parse(text));
+            }
+            catch (FormatException exception)
+            {
+                step.Problem("Where", $"'{text}' {exception.Message}");
+            }
+        }
+
+        return where;
     }
 
     private static string Table(SettingsReader section, string key)

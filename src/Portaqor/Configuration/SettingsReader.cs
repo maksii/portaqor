@@ -59,7 +59,7 @@ internal sealed class SettingsReader(IConfiguration root, string path, SettingsF
         if (defaultAll && !_section.GetChildren().Any(child => child.Key.Equals(key, StringComparison.OrdinalIgnoreCase)))
             return allowed.ToHashSet(StringComparer.Ordinal);
 
-        HashSet<string> chosen = new(StringComparer.Ordinal);
+        HashSet<string> chosen = [with(StringComparer.Ordinal)];
         if (section.Value is { } single && !string.IsNullOrWhiteSpace(single)) Add(single);
         foreach (var child in section.GetChildren())
         {
