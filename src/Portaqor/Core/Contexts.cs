@@ -327,6 +327,7 @@ public class JobContext : WorkContext
     /// the top when the input arrives. Work before it belongs in steps.
     /// </summary>
     /// <remarks>
+    /// An exclusive job keeps its key during the wait unless its registration calls <c>ReleaseLockWhileWaiting</c> for this input.
     /// Input sent before the job waits is kept. Each input counts once: a second wait for the same name takes the second input.
     /// Waits for the same name are told apart by their order, so call them in the same order in every attempt, or give each one a key.
     /// Portaqor stops the handler with an exception. Code that catches it changes nothing, because its result is ignored.

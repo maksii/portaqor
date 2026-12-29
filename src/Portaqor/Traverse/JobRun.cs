@@ -194,12 +194,15 @@ internal sealed partial class JobRun(EngineServices services, JobLease lease, Fu
 
         (byte[] Value, Originator? From)? received = null;
         var work = services.Units.Begin(Lease);
+        var releaseLock = definition.ReleasesLockFor(input);
+        if (releaseLock) work.Ring(Hints.Job);
         work.Add(WorkPhase.Write, JobSql.WaitTake, [DbValue.Of(Lease.JobId), DbValue.Of(input), DbValue.Of(wait)]);
         work.Add(WorkPhase.Write, JobSql.WaitRead, [DbValue.Of(Lease.JobId), DbValue.Of(wait)], async (reader, token) =>
             received = await reader.ReadAsync(token) ? (reader.GetFieldValue<byte[]>(0), ReadSender((NpgsqlDataReader)reader)) : null);
         await ReleaseAsync(
             work, JobSql.Wait, JobSql.WaitWithProgress,
-            [DbValue.Of(Lease.JobId), DbValue.Of(input), DbValue.Of(wait), DbValue.Of(deadline), DbValue.Of((int)Call.Timings.Elapsed.TotalMilliseconds), DbValue.Of(goesOn)]);
+            [DbValue.Of(Lease.JobId), DbValue.Of(input), DbValue.Of(wait), DbValue.Of(deadline), DbValue.Of((int)Call.Timings.Elapsed.TotalMilliseconds), DbValue.Of(goesOn),
+                DbValue.Of(releaseLock)]);
 
         var (value, from) = received ?? throw new InvalidOperationException("PostgreSQL gave neither an input nor a wait.");
         if (from is null) return null;

@@ -64,13 +64,18 @@ internal sealed partial class InstanceService(
         string[] singles = settings.Workers.Worker ? [.. registrations.Jobs.Values.Where(job => job.SingleKey is not null).Select(job => job.Name)] : [];
         string[] locked = settings.Workers.Worker ? [.. registrations.Jobs.Values.Where(job => job.Exclusive is not null).Select(job => job.Name)] : [];
         string[] ended = [.. registrations.StoredJobs.Where(job => job.HasEndWork).Select(job => job.Name)];
+        string[] protectedEnds = [.. from job in registrations.StoredJobs
+                                    where job.OnEnded is not null
+                                    from outcome in Enum.GetValues<JobEnd>()
+                                    where job.LocksCleanup(outcome)
+                                    select $"{job.Name}:{JsonNamingPolicy.SnakeCaseLower.ConvertName(outcome.ToString())}"];
         var announces = PresenceSweep.Announcing(registrations);
         var dependencies = services.GetServices<IDependencyHealth>().Where(dependency => dependency.IsUsed).ToList();
         while (true)
         {
             try
             {
-                await WriteAsync(types, singles, locked, ended, announces, await HealthAsync(dependencies, stoppingToken), stoppingToken);
+                await WriteAsync(types, singles, locked, ended, protectedEnds, announces, await HealthAsync(dependencies, stoppingToken), stoppingToken);
             }
             catch (PortaqorException)
             {
@@ -105,7 +110,7 @@ internal sealed partial class InstanceService(
     private byte[] Activity() => JsonSerializer.SerializeToUtf8Bytes(
         services.GetServices<IInstanceActivity>().ToDictionary(part => part.Name, part => part.Read(), StringComparer.Ordinal), JsonSerializerOptions.Web);
 
-    private async Task WriteAsync(string[] types, string[] singles, string[] locked, string[] ended, string[] announces, byte[] health, CancellationToken cancellationToken)
+    private async Task WriteAsync(string[] types, string[] singles, string[] locked, string[] ended, string[] protectedEnds, string[] announces, byte[] health, CancellationToken cancellationToken)
     {
         string[] roles = [.. new[] { settings.Workers.Api ? "Api" : null, settings.Workers.Worker ? "Worker" : null }.OfType<string>()];
         await using var connection = await database.OpenAsync(cancellationToken);
@@ -114,8 +119,8 @@ internal sealed partial class InstanceService(
             BatchCommands =
             {
                 new NpgsqlBatchCommand("""
-                    INSERT INTO portaqor.instance AS i (id, name, version, roles, job_slots, job_types, health, host_version, activity, single_types, announces, ended_types, lock_types)
-                    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+                    INSERT INTO portaqor.instance AS i (id, name, version, roles, job_slots, job_types, health, host_version, activity, single_types, announces, ended_types, lock_types, lock_end_states)
+                    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
                     ON CONFLICT (id) DO UPDATE SET seen_at = now(), health = excluded.health, activity = excluded.activity
                     """)
                 {
@@ -134,6 +139,7 @@ internal sealed partial class InstanceService(
                         new NpgsqlParameter<string[]> { TypedValue = announces },
                         new NpgsqlParameter<string[]> { TypedValue = ended },
                         new NpgsqlParameter<string[]> { TypedValue = locked },
+                        new NpgsqlParameter<string[]> { TypedValue = protectedEnds },
                     },
                 },
                 // Only an instance that answers pages holds their presence.

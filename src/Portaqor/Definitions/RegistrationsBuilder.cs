@@ -253,6 +253,11 @@ internal sealed partial class RegistrationsBuilder
                 Add(inputs, name, new JobInputDefinition(name, contract, parts.Data.For(inputLabel, rule ?? Rule.Owner(), parts.Data.Named | parts.Data.Also)), inputLabel);
         }
 
+        if (draft.UnlockedWaits is { } names && (draft.Exclusive is null || inputs.Count == 0 || names.Any(name => name is null || !inputs.ContainsKey(name))))
+            _problems.Add($"{label}: ReleaseLockWhileWaiting needs Exclusive and registered inputs.");
+        if (draft.UnlockBeforeEnd && (draft.Exclusive is null || draft.OnEnded is null))
+            _problems.Add($"{label}: ReleaseLockBeforeEndHandler needs Exclusive and OnEnded.");
+
         if (draft.Start is { } start)
         {
             RuleFits($"{label}, AllowStart", start, parts.Data.Target, draft.Table, input: draft.InputType, isExtra: true);
@@ -296,6 +301,8 @@ internal sealed partial class RegistrationsBuilder
             AtMost = draft.AtMost,
             SingleKey = draft.SingleKey,
             Discards = DataAge(label, draft),
+            UnlockedWaits = draft.UnlockedWaits,
+            UnlockBeforeEnd = draft.UnlockBeforeEnd,
             OnEnded = draft.OnEnded,
             Notice = draft.Notice,
             EndOutcomes = draft.EndOutcomes,

@@ -162,6 +162,10 @@ internal sealed class CallDraft(PortaqorBuilder owner, DraftKind kind, string na
 
     public string[] SharedWith { get; set; } = [];
 
+    public string[]? UnlockedWaits { get; set; }
+
+    public bool UnlockBeforeEnd { get; set; }
+
     public EndHandler? OnEnded { get; set; }
 
     /// <summary>From <c>ShownOn</c>.</summary>
